@@ -1,0 +1,7 @@
+node_modules/
+dist/
+# Exported models are never committed (license: docs/browser_demo.md); written by scripts/export_onnx.py --web
+public/models/
+*.onnx
+# Copied from node_modules by scripts/copy-wasm.mjs
+public/mediapipe/

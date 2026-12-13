@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <link rel="icon" href="data:," />
+    <title>LandmarkSigns demo</title>
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1>LandmarkSigns</h1>
+        <p class="sub">Isolated sign recognition from body and hand landmarks, running in your browser.</p>
+      </div>
+      <p class="privacy">
+        <strong>Privacy:</strong> the video never leaves this device. Landmarks are computed locally (MediaPipe) and
+        classified locally (ONNX Runtime Web); nothing is uploaded or stored. Only the model files are downloaded.
+      </p>
+    </header>
+
+    <main>
+      <section class="stage">
+        <div class="viewport">
+          <video id="video" playsinline muted></video>
+          <canvas id="overlay"></canvas>
+          <div id="placeholder" class="placeholder">Camera off</div>
+          <div id="rec" class="rec" hidden>REC</div>
+        </div>
+        <div class="controls">
+          <button id="start" disabled>Start camera</button>
+          <label class="file">Or a local video file <input id="file" type="file" accept="video/*" disabled /></label>
+          <fieldset class="mode">
+            <legend>Capture</legend>
+            <label><input type="radio" name="mode" value="manual" checked /> Space starts / stops</label>
+            <label><input type="radio" name="mode" value="fixed" /> Space starts a fixed 2 s window</label>
+          </fieldset>
+          <button id="capture" class="primary" disabled>Capture (Space)</button>
+        </div>
+        <p id="status" class="status">Loading…</p>
+      </section>
+
+      <aside>
+        <section class="card">
+          <h2>Top-3 signs</h2>
+          <p id="model-warning" class="warning" hidden>
+            Stand-in model trained on <em>synthetic</em> trajectories: its predictions are meaningless. It only
+            exercises the pipeline until the LSA64 model is exported (docs/browser_demo.md).
+          </p>
+          <ol id="top3" class="top3"><li class="empty">Capture a sign to see predictions.</li></ol>
+          <p id="window-info" class="small"></p>
+        </section>
+
+        <section class="card">
+          <h2>Performance</h2>
+          <dl class="stats">
+            <dt>Landmark FPS</dt><dd id="stat-fps">–</dd>
+            <dt>MediaPipe per frame</dt><dd id="stat-mp">–</dd>
+            <dt>Features (window)</dt><dd id="stat-feat">–</dd>
+            <dt>Inference</dt><dd id="stat-infer">–</dd>
+            <dt>Backends</dt><dd id="stat-delegate">–</dd>
+          </dl>
+        </section>
+
+        <section class="card small">
+          <h2>Model</h2>
+          <p id="model-info">–</p>
+          <p class="legend">
+            <span><span class="dot left"></span> signer's left hand</span>
+            <span><span class="dot right"></span> signer's right hand</span>
+          </p>
+          <p>Hands are assigned from the pose wrists; the camera view is mirrored like a selfie.</p>
+          <p>
+            Research demo, non-commercial, not an evaluation. The intended model is trained on LSA64 (Ronchetti et
+            al., CACIC 2016: 64 Argentinian signs by 10 non-native signers wearing gloves), so it says little about
+            recognizing native signers.
+          </p>
+        </section>
+      </aside>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
