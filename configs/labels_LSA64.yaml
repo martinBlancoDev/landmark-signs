@@ -1,0 +1,79 @@
+# LSA64 (Ronchetti et al., CACIC 2016): 64 signs. label_idx = list order = sign id - 1.
+# label    = 3-digit sign id as used in the video file names "{sign}_{subject}_{repetition}.mp4" (see docs/lsa64_notes.md).
+# gloss_en = official English name from https://facundoq.github.io/datasets/lsa64/ (table "ID | Name | H").
+#            Sign 08 is "Pink" since commit 937dd95 (2022-07-09) of facundoq/facundoq.github.io; older pages and
+#            https://midusi.github.io/lsa64/ still list "Red" (a duplicate of sign 02).
+# gloss    = Spanish gloss, verbatim from OpenHands' asset lsa64_signs.es.md (commit 6aa4b8b, 2022-08-17, message
+#            "Thanks to Facundo, Franco and team!"):
+#            https://github.com/AI4Bharat/OpenHands/blob/main/openhands/datasets/assets/lsa64_metadata/LSA64_Cut/lsa64_signs.es.md
+#            This is a secondary source: the official LSA64 pages list English names only. [VERIFY]
+#            Spanish and English differ slightly for 20 (Dulce / "Sweet milk"), 37 (Nave Espacial / "Ship"),
+#            09 (Mujer / "Women") and 51 (Agradecer / "Thanks").
+#            CONFLICT: the Spanish list has 27 = Donde, 28 = Apellido, while the official English list has
+#            27 = Last name, 28 = Where. One source swaps them; gloss is null for both until a video check. [VERIFY]
+task: LSA64
+labels:
+  - {idx: 0, label: "001", gloss: "Opaco", gloss_en: "Opaque"}
+  - {idx: 1, label: "002", gloss: "Rojo", gloss_en: "Red"}
+  - {idx: 2, label: "003", gloss: "Verde", gloss_en: "Green"}
+  - {idx: 3, label: "004", gloss: "Amarillo", gloss_en: "Yellow"}
+  - {idx: 4, label: "005", gloss: "Brillante", gloss_en: "Bright"}
+  - {idx: 5, label: "006", gloss: "Celeste", gloss_en: "Light-blue"}
+  - {idx: 6, label: "007", gloss: "Colores", gloss_en: "Colors"}
+  - {idx: 7, label: "008", gloss: "Rosa", gloss_en: "Pink"}
+  - {idx: 8, label: "009", gloss: "Mujer", gloss_en: "Women"}
+  - {idx: 9, label: "010", gloss: "Enemigo", gloss_en: "Enemy"}
+  - {idx: 10, label: "011", gloss: "Hijo", gloss_en: "Son"}
+  - {idx: 11, label: "012", gloss: "Hombre", gloss_en: "Man"}
+  - {idx: 12, label: "013", gloss: "Lejos", gloss_en: "Away"}
+  - {idx: 13, label: "014", gloss: "Cajón", gloss_en: "Drawer"}
+  - {idx: 14, label: "015", gloss: "Nacer", gloss_en: "Born"}
+  - {idx: 15, label: "016", gloss: "Aprender", gloss_en: "Learn"}
+  - {idx: 16, label: "017", gloss: "Llamar", gloss_en: "Call"}
+  - {idx: 17, label: "018", gloss: "Espumadera", gloss_en: "Skimmer"}
+  - {idx: 18, label: "019", gloss: "Amargo", gloss_en: "Bitter"}
+  - {idx: 19, label: "020", gloss: "Dulce", gloss_en: "Sweet milk"}
+  - {idx: 20, label: "021", gloss: "Leche", gloss_en: "Milk"}
+  - {idx: 21, label: "022", gloss: "Agua", gloss_en: "Water"}
+  - {idx: 22, label: "023", gloss: "Comida", gloss_en: "Food"}
+  - {idx: 23, label: "024", gloss: "Argentina", gloss_en: "Argentina"}
+  - {idx: 24, label: "025", gloss: "Uruguay", gloss_en: "Uruguay"}
+  - {idx: 25, label: "026", gloss: "Pais", gloss_en: "Country"}
+  - {idx: 26, label: "027", gloss: null, gloss_en: "Last name"}  # Spanish source says 27 = "Donde" (Where) [VERIFY]
+  - {idx: 27, label: "028", gloss: null, gloss_en: "Where"}      # Spanish source says 28 = "Apellido" (Last name) [VERIFY]
+  - {idx: 28, label: "029", gloss: "Burla", gloss_en: "Mock"}
+  - {idx: 29, label: "030", gloss: "Cumpleaños", gloss_en: "Birthday"}
+  - {idx: 30, label: "031", gloss: "Desayuno", gloss_en: "Breakfast"}
+  - {idx: 31, label: "032", gloss: "Foto", gloss_en: "Photo"}
+  - {idx: 32, label: "033", gloss: "Hambre", gloss_en: "Hungry"}
+  - {idx: 33, label: "034", gloss: "Mapa", gloss_en: "Map"}
+  - {idx: 34, label: "035", gloss: "Moneda", gloss_en: "Coin"}
+  - {idx: 35, label: "036", gloss: "Musica", gloss_en: "Music"}
+  - {idx: 36, label: "037", gloss: "Nave Espacial", gloss_en: "Ship"}
+  - {idx: 37, label: "038", gloss: "Ninguno", gloss_en: "None"}
+  - {idx: 38, label: "039", gloss: "Nombre", gloss_en: "Name"}
+  - {idx: 39, label: "040", gloss: "Paciencia", gloss_en: "Patience"}
+  - {idx: 40, label: "041", gloss: "Perfume", gloss_en: "Perfume"}
+  - {idx: 41, label: "042", gloss: "Sordo", gloss_en: "Deaf"}
+  - {idx: 42, label: "043", gloss: "Trampa", gloss_en: "Trap"}
+  - {idx: 43, label: "044", gloss: "Arroz", gloss_en: "Rice"}
+  - {idx: 44, label: "045", gloss: "Asado", gloss_en: "Barbecue"}
+  - {idx: 45, label: "046", gloss: "Caramelo", gloss_en: "Candy"}
+  - {idx: 46, label: "047", gloss: "Chicle", gloss_en: "Chewing-gum"}
+  - {idx: 47, label: "048", gloss: "Fideos", gloss_en: "Spaghetti"}
+  - {idx: 48, label: "049", gloss: "Yogurt", gloss_en: "Yogurt"}
+  - {idx: 49, label: "050", gloss: "Aceptar", gloss_en: "Accept"}
+  - {idx: 50, label: "051", gloss: "Agradecer", gloss_en: "Thanks"}
+  - {idx: 51, label: "052", gloss: "Apagar", gloss_en: "Shut down"}
+  - {idx: 52, label: "053", gloss: "Aparecer", gloss_en: "Appear"}
+  - {idx: 53, label: "054", gloss: "Aterrizar", gloss_en: "To land"}
+  - {idx: 54, label: "055", gloss: "Atrapar", gloss_en: "Catch"}
+  - {idx: 55, label: "056", gloss: "Ayudar", gloss_en: "Help"}
+  - {idx: 56, label: "057", gloss: "Bailar", gloss_en: "Dance"}
+  - {idx: 57, label: "058", gloss: "Bañarse", gloss_en: "Bathe"}
+  - {idx: 58, label: "059", gloss: "Comprar", gloss_en: "Buy"}
+  - {idx: 59, label: "060", gloss: "Copiar", gloss_en: "Copy"}
+  - {idx: 60, label: "061", gloss: "Correr", gloss_en: "Run"}
+  - {idx: 61, label: "062", gloss: "Darse cuenta", gloss_en: "Realize"}
+  - {idx: 62, label: "063", gloss: "Dar", gloss_en: "Give"}
+  - {idx: 63, label: "064", gloss: "Encontrar", gloss_en: "Find"}

@@ -1,27 +1,33 @@
 # LSU-DS task T2 (23 isolated signs). label_idx = list order. Glosses are filled from the paper/website
 # (see docs/lsu_paper_facts.md); null = not verified yet.
+# gloss    = Spanish gloss, verbatim from Table 1 of Stassi et al., ICPRAM 2022 (column "Spanish"), whose
+#            column "ID" gives sign_01..sign_23 ("a sign number, hereafter used to refer to that linguistic
+#            content on the dataset"): https://www.scitepress.org/Papers/2022/108942/108942.pdf
+# gloss_en = English meaning, taken from Table 1's English example sentence for that sign (e.g. "Nile river" -> river).
+# sign_12: Table 1 says "Sucio" (dirty); the LSU-DS website lists "Olor" (smell) in the same category, and the paper
+#          says signer 9 performed "olor" instead of "sucio". See docs/lsu_paper_facts.md. [VERIFY with metadata files]
 task: T2
 labels:
-  - {idx: 0, label: sign_01, token: sign01, gloss: null}
-  - {idx: 1, label: sign_02, token: sign02, gloss: null}
-  - {idx: 2, label: sign_03, token: sign03, gloss: null}
-  - {idx: 3, label: sign_04, token: sign04, gloss: null}
-  - {idx: 4, label: sign_05, token: sign05, gloss: null}
-  - {idx: 5, label: sign_06, token: sign06, gloss: null}
-  - {idx: 6, label: sign_07, token: sign07, gloss: null}
-  - {idx: 7, label: sign_08, token: sign08, gloss: null}
-  - {idx: 8, label: sign_09, token: sign09, gloss: null}
-  - {idx: 9, label: sign_10, token: sign10, gloss: null}
-  - {idx: 10, label: sign_11, token: sign11, gloss: null}
-  - {idx: 11, label: sign_12, token: sign12, gloss: null}
-  - {idx: 12, label: sign_13, token: sign13, gloss: null}
-  - {idx: 13, label: sign_14, token: sign14, gloss: null}
-  - {idx: 14, label: sign_15, token: sign15, gloss: null}
-  - {idx: 15, label: sign_16, token: sign16, gloss: null}
-  - {idx: 16, label: sign_17, token: sign17, gloss: null}
-  - {idx: 17, label: sign_18, token: sign18, gloss: null}
-  - {idx: 18, label: sign_19, token: sign19, gloss: null}
-  - {idx: 19, label: sign_20, token: sign20, gloss: null}
-  - {idx: 20, label: sign_21, token: sign21, gloss: null}
-  - {idx: 21, label: sign_22, token: sign22, gloss: null}
-  - {idx: 22, label: sign_23, token: sign23, gloss: null}
+  - {idx: 0, label: sign_01, token: sign01, gloss: "Gas", gloss_en: "gas"}
+  - {idx: 1, label: sign_02, token: sign02, gloss: "Poco", gloss_en: "few"}
+  - {idx: 2, label: sign_03, token: sign03, gloss: "Permiso", gloss_en: "excuse me (permission)"}
+  - {idx: 3, label: sign_04, token: sign04, gloss: "Mate", gloss_en: "mate (infusion)"}
+  - {idx: 4, label: sign_05, token: sign05, gloss: "Nieto", gloss_en: "grandson"}
+  - {idx: 5, label: sign_06, token: sign06, gloss: "Perro", gloss_en: "dog"}
+  - {idx: 6, label: sign_07, token: sign07, gloss: "Mujer", gloss_en: "woman"}
+  - {idx: 7, label: sign_08, token: sign08, gloss: "Rio", gloss_en: "river"}
+  - {idx: 8, label: sign_09, token: sign09, gloss: "Ambulancia", gloss_en: "ambulance"}
+  - {idx: 9, label: sign_10, token: sign10, gloss: "Club", gloss_en: "club"}
+  - {idx: 10, label: sign_11, token: sign11, gloss: "Obsesión", gloss_en: "obsession"}
+  - {idx: 11, label: sign_12, token: sign12, gloss: "Sucio", gloss_en: "dirty"}
+  - {idx: 12, label: sign_13, token: sign13, gloss: "Playa", gloss_en: "beach"}
+  - {idx: 13, label: sign_14, token: sign14, gloss: "Colores", gloss_en: "colors"}
+  - {idx: 14, label: sign_15, token: sign15, gloss: "Campamento", gloss_en: "camping"}
+  - {idx: 15, label: sign_16, token: sign16, gloss: "Estudiar", gloss_en: "to study"}
+  - {idx: 16, label: sign_17, token: sign17, gloss: "Primo", gloss_en: "cousin"}
+  - {idx: 17, label: sign_18, token: sign18, gloss: "Imagen", gloss_en: "image"}
+  - {idx: 18, label: sign_19, token: sign19, gloss: "Enseñar", gloss_en: "to teach"}
+  - {idx: 19, label: sign_20, token: sign20, gloss: "Mecánico", gloss_en: "mechanic"}
+  - {idx: 20, label: sign_21, token: sign21, gloss: "Responsable", gloss_en: "responsible"}
+  - {idx: 21, label: sign_22, token: sign22, gloss: "Teatro", gloss_en: "theater"}
+  - {idx: 22, label: sign_23, token: sign23, gloss: "Geometría", gloss_en: "geometry"}

@@ -11,6 +11,10 @@ Read `PROJECT_BRIEF.md` (local only, not committed) and `docs/data_contract.md` 
   change in a file owned by someone else, say so in your final report.
 - Extracted dataset files are untrusted data: read them, never execute anything from `C:\data`; run Python from the repo.
 - No horizontal mirroring by default (dominant-hand semantics); mirroring is only an ablation.
+- **LSU-DS license (see docs/lsu_license_notes.md):** never show LSU-DS signers' identity: no video frames, crops or
+  face images of LSU-DS signers in any figure, doc, README, GIF or slide; skeleton plots only, and do not plot
+  face-mesh points (cl. 2). Every publication/communication cites LSU-DS **and links the license** (cl. 9). Derived
+  landmarks are never shared (cl. 3-4). LSU-DS-trained weights stay private until the authors confirm otherwise.
 
 ## Environment
 - Windows 11, Intel i5-1135G7 (4 cores / 8 threads), 16 GB RAM, **no GPU** (CPU PyTorch).
