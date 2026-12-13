@@ -1,14 +1,21 @@
-# E3 robustness to webcam-like degradations at TEST time (models trained on clean data with the default
-# augmentations): fps {25 native, 15, 10} (frame dropping before resampling) x hand dropout {0, 10, 30% of frames}
-# x jitter sigma {0, 1, 2% of shoulder width}, full factorial (27 conditions; fps25_hd0_j0 = clean).
+# E3 robustness at TEST time (models trained on clean provided landmarks with the default augmentations).
+# (a) webcam-like degradations, full factorial (36 conditions; fps25_hd0_j0 = clean):
+#     fps {25 native, 15, 10} (frame dropping before resampling) x hand dropout {0, 10, 30, 50% of frames}
+#     x jitter sigma {0, 1, 2% of shoulder width};
+# (b) extractor shift (2 conditions): the same recordings with landmarks re-extracted by MediaPipe Tasks (the demo's
+#     extractor; get_path("lsu_npz_tasks_root"), T2 cam0 only), matched to the provided files by
+#     (task, signer, label, repetition, camera): tasks_clean = Tasks landmarks; provided_matched = provided
+#     landmarks of exactly the same sequences (the fair comparison). Missing files -> status no_test_data.
 # The training setup equals E1, so the E1 checkpoints are reused (no retraining) when E1 has run.
 experiment: e3_robustness
 variants:
   - {name: gru, model: {type: gru}}
   - {name: transformer, model: {type: transformer}}
 eval:
-  conditions: []
+  conditions:
+    - {name: provided_matched, match_source: tasks}
+    - {name: tasks_clean, source: tasks}
   grid:
     fps: [25, 15, 10]
-    hand_dropout: [0.0, 0.1, 0.3]
+    hand_dropout: [0.0, 0.1, 0.3, 0.5]
     jitter: [0.0, 0.01, 0.02]

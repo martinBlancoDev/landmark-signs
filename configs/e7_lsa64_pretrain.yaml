@@ -1,0 +1,39 @@
+# E7: does pretraining on LSA64 help LSU-DS in the low-signer regime?
+# (a) pretraining: the same model on LSA64 (64 signs, 10 subjects x 5 repetitions, MediaPipe Tasks landmarks from
+#     grayscale video, get_path("lsa64_npz_root")), all subjects but one validation subject (early stopping);
+#     one pretrained checkpoint per seed, found by key (pretrain_<model>_<key>.pt) and shared by all jobs;
+# (b) fine-tuning on LSU-DS T2 cam0 with a new 23-class head (every other layer initialized from the pretrained
+#     model), under exactly the E2 learning-curve protocol for k = 1, 2, 3: same 5 test signers x 2 draws (same
+#     split_seed -> same nested signer subsets), same 600-step budget, warmup, augmentation copies and schedule,
+#     so the curves are directly comparable with E2; with (lsa64_*) and without (scratch_*) pretraining.
+#     The scratch_* variants have the same training key as the E2 runs and reuse the E2 checkpoints.
+# Feature config: the E1 default; model: set model.type to the E1 winner (GRU by default).
+experiment: e7_lsa64_pretrain
+seeds: [0]
+protocol:
+  name: learning_curve
+  ks: [1, 2, 3]
+  n_draws: 2
+  test_signers: auto
+  n_test_signers: 5
+  split_seed: 0
+model: {type: gru}
+augment:
+  bank_size: 30
+  bank_min_samples: 0
+train:
+  steps_budget: 600
+  warmup_steps: 50
+  early_stopping: {enabled: false}
+pretrain:
+  data: {root: null, task: LSA64, cameras: null, signers: all}
+  val_signer: true
+  standardizer: target
+  augment: {bank_size: 10, bank_min_samples: 0}
+  train: {epochs: 60, steps_budget: null, warmup_steps: null,
+          early_stopping: {enabled: true, patience: 15, monitor: val_top1}}
+variants:
+  - {name: scratch_reps_all, data: {reps: all}, pretrain: {enabled: false}}
+  - {name: scratch_reps_1, data: {reps: 1}, pretrain: {enabled: false}}
+  - {name: lsa64_reps_all, data: {reps: all}, pretrain: {enabled: true}}
+  - {name: lsa64_reps_1, data: {reps: 1}, pretrain: {enabled: true}}

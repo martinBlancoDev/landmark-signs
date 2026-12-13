@@ -1,0 +1,25 @@
+# Final *demo* model (scripts/train_final.py), NOT an evaluation: LSU-DS isolated signs (T2, 23 classes), camera 0,
+# trained on all signers except one validation signer used only for early stopping; there is no test signer.
+# Evaluation numbers come from the LOSO experiments (configs/e1_*.yaml), never from this model.
+# LSU-DS-trained weights stay private (docs/lsu_license_notes.md): this model is for the local webcam demo only.
+#
+#   uv run python scripts/train_final.py --config configs/final_lsu_t2.yaml
+#   -> <checkpoints_root>/final/final_lsu_t2/gru_seed0.pt (+ .json), outside the repo
+#
+# Architecture: the best E1 model (results/e1_gru.csv vs results/e1_transformer.csv). Default GRU until E1 is done;
+# switch with --set model.type=transformer (or edit model.type below once E1 has decided).
+experiment: final_lsu_t2
+seeds: [0]
+threads: 2
+data:
+  task: T2
+  train_cameras: [0]
+  signers: all
+  # Known label noise is dropped for the demo model: signer 9 signed sign_12 ("sucio") as a different sign
+  # ("olor"), see docs/lsu_paper_facts.md.
+  exclude: [{signer: 9, label_idx: 11}]
+model: {type: gru}
+final:
+  val_signer: auto              # auto: splits.choose_val_signer among signers with >= 50% of the median #sequences
+  seed: 0
+  subdir: final                 # <checkpoints_root>/<subdir>/<experiment>/

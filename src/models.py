@@ -127,5 +127,20 @@ def build_model(cfg: Mapping[str, Any], in_dim: int, n_classes: int, T: int) -> 
     return MODELS[kind](in_dim=in_dim, n_classes=n_classes, T=T, **cfg)
 
 
+def transfer_weights(model: nn.Module, state: Mapping[str, torch.Tensor]) -> tuple[list[str], list[str]]:
+    """Copy every tensor of `state` whose name and shape match into `model` (e.g. a pretrained encoder into a model
+    with a new classification head of another size). Returns (loaded names, skipped names)."""
+    own = model.state_dict()
+    loaded, skipped = [], []
+    for k, v in state.items():
+        if k in own and tuple(own[k].shape) == tuple(v.shape):
+            own[k] = v.detach().clone()
+            loaded.append(k)
+        else:
+            skipped.append(k)
+    model.load_state_dict(own)
+    return loaded, skipped
+
+
 def count_params(model: nn.Module) -> int:
     return sum(p.numel() for p in model.parameters() if p.requires_grad)

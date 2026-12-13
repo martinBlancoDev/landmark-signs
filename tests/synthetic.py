@@ -158,26 +158,29 @@ def _labels(task: str) -> list[dict]:
 
 
 def make_dataset(root: str | Path, n_signers: int = 4, n_classes: int = 4, n_reps: int = 2,
-                 cameras: tuple[int, ...] = (0,), task: str = "T2", with_face: bool = False, seed: int = 0
-                 ) -> pd.DataFrame:
+                 cameras: tuple[int, ...] = (0,), task: str = "T2", with_face: bool = False, seed: int = 0,
+                 signers: tuple[int, ...] | None = None) -> pd.DataFrame:
     """Write a contract-format dataset under root (one .npz per sequence + index.csv); returns the index."""
     root = Path(root)
     labels = _labels(task)[:n_classes]
     rows = []
-    for s in range(1, n_signers + 1):
+    for s in (signers or range(1, n_signers + 1)):
         for lab in labels:
             for r in range(1, n_reps + 1):
                 for cam in cameras:
                     rng = np.random.default_rng([seed, s, lab["idx"], r, cam])
                     arrs = synth_sequence(rng, s, lab["idx"], cam, with_face)
                     n = arrs["pose"].shape[0]
-                    rel = f"{task}/cam{cam}/{task}_S{s:02d}_{lab['token']}_r{r}_cam{cam}.npz"
-                    meta = {"dataset": "LSU-DS", "task": task, "signer": s, "label": lab["label"],
+                    if task == "LSA64":  # contract naming of LSA64 (single camera)
+                        rel, dataset = f"LSA64_S{s:02d}_{lab['label']}_r{r}.npz", "LSA64"
+                    else:
+                        rel, dataset = f"{task}/cam{cam}/{task}_S{s:02d}_{lab['token']}_r{r}_cam{cam}.npz", "LSU-DS"
+                    meta = {"dataset": dataset, "task": task, "signer": s, "label": lab["label"],
                             "label_idx": lab["idx"], "repetition": r, "camera": cam, "fps": 25.0,
                             "image_wh": list(IMAGE_WH), "source": "synthetic", "n_frames": n}
                     (root / rel).parent.mkdir(parents=True, exist_ok=True)
                     np.savez(root / rel, **arrs, meta=np.array(json.dumps(meta)))
-                    rows.append({"path": rel, "dataset": "LSU-DS", "task": task, "signer": s, "label": lab["label"],
+                    rows.append({"path": rel, "dataset": dataset, "task": task, "signer": s, "label": lab["label"],
                                  "label_idx": lab["idx"], "repetition": r, "camera": cam, "n_frames": n,
                                  "pct_pose": 100.0, "pct_left": 100 * arrs["left_mask"].mean(),
                                  "pct_right": 100 * arrs["right_mask"].mean(),

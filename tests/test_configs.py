@@ -15,16 +15,17 @@ from landmark_signs.train import (
     variant_configs,
 )
 
+# experiment configs only (final_*.yaml are training configs of scripts/train_final.py)
 CONFIGS = sorted(p for p in (REPO_ROOT / "configs").glob("*.yaml")
-                 if p.name not in ("paths.yaml", "base.yaml") and not p.name.startswith("labels_"))
+                 if p.name not in ("paths.yaml", "base.yaml") and not p.name.startswith(("labels_", "final_")))
 SIGNERS = list(range(1, 11))
 # (variants, jobs, conditions per job)
 EXPECTED = {
     "baseline_logreg": (1, 30, 1), "baseline_dtw": (1, 30, 1),
     "e1_gru": (1, 30, 1), "e1_transformer": (1, 30, 1), "e1_sensitivity_clean": (2, 60, 1),
     "e2_learning_curve": (2, 2 * 6 * 5 * 2, 1),
-    "e3_robustness": (2, 60, 27), "e4_viewpoint": (2, 60, 3), "e5_ablations": (7, 210, 1),
-    "e6_alphabet": (2, 60, 1),
+    "e3_robustness": (2, 60, 2 + 3 * 4 * 3), "e4_viewpoint": (2, 60, 3), "e5_ablations": (8, 240, 3),
+    "e6_alphabet": (2, 60, 1), "e7_lsa64_pretrain": (4, 4 * 3 * 5 * 2, 1),
 }
 
 
@@ -59,6 +60,20 @@ def test_e1_and_downstream_share_training_setup():
             assert v[k] == e1[k], (name, k)
         assert model_spec(v["model"]) == model_spec(e1["model"])
         assert v["data"]["train_cameras"] == e1["data"]["train_cameras"]
+
+
+def test_e7_scratch_variants_share_the_e2_training_setup():
+    """E7 without pretraining must have the E2 training key (reuses E2 checkpoints, curves directly comparable)."""
+    e2 = dict(variant_configs(load_config(REPO_ROOT / "configs" / "e2_learning_curve.yaml")))
+    e7 = dict(variant_configs(load_config(REPO_ROOT / "configs" / "e7_lsa64_pretrain.yaml")))
+    for reps in ("reps_all", "reps_1"):
+        a, b = e2[reps], e7[f"scratch_{reps}"]
+        for k in ("features", "augment", "train", "seeds"):
+            assert a[k] == b[k], k
+        assert a["data"] == b["data"] and model_spec(a["model"]) == model_spec(b["model"])
+        pa, pb = dict(a["protocol"]), dict(b["protocol"])
+        assert pa.pop("ks")[:3] == pb.pop("ks") and pa == pb
+        assert not b["pretrain"]["enabled"] and e7[f"lsa64_{reps}"]["pretrain"]["enabled"]
 
 
 def test_row_config_hash_tracks_results_not_bookkeeping():

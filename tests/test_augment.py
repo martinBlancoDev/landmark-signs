@@ -5,6 +5,7 @@ from landmark_signs.augment import (
     AugmentConfig,
     augment_sequence,
     degrade,
+    dropout_mask,
     drop_fps,
     hand_dropout_frames,
     jitter,
@@ -66,6 +67,25 @@ def test_dropout_and_jitter():
     pose = seq["pose"]
     width = np.median(np.linalg.norm((pose[:, 11, :2] - pose[:, 12, :2]) * np.array([1, h / w]), axis=-1))
     assert 0.8 < dx.std() / (0.02 * width) < 1.2
+
+
+def test_burst_dropout_mask():
+    rng = np.random.default_rng(0)
+    m1 = dropout_mask(rng, 20000, 0.5, burst=1)
+    m5 = dropout_mask(rng, 20000, 0.5, burst=5)
+    for m in (m1, m5):
+        assert 0.45 < m.mean() < 0.55
+
+    def mean_run(m):
+        edges = np.flatnonzero(np.diff(np.r_[0, m.astype(int), 0]))
+        return np.mean(edges[1::2] - edges[::2])
+
+    assert mean_run(m1) < 2.5 and 4.0 < mean_run(m5) < 6.0
+    assert not dropout_mask(rng, 10, 0.0, 5).any()
+    # burst = 1 consumes the generator exactly like the original Bernoulli dropout
+    a = dropout_mask(np.random.default_rng(3), 50, 0.3)
+    b = np.random.default_rng(3).random(50) < 0.3
+    np.testing.assert_array_equal(a, b)
 
 
 def test_mirror_swaps_hands_and_is_an_involution():

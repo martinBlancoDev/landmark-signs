@@ -21,6 +21,8 @@ data:
   exclude: []                   # rows dropped from train/val/test, e.g. [{signer: 9, label_idx: 11}]
                                 # (sign_12 of signer 9 is a different sign, see docs/lsu_paper_facts.md)
   n_classes: null               # null -> len(configs/labels_<task>.yaml)
+  sources:                      # other landmark roots for extractor-shift test conditions (condition.source)
+    tasks: null                 # null -> get_path("lsu_npz_tasks_root") (MediaPipe Tasks re-extraction)
 
 features:                       # landmark_signs.features.FeatureConfig
   T: 32
@@ -45,6 +47,7 @@ augment:                        # landmark_signs.augment.AugmentConfig (training
   speed_p: 0.8
   hand_dropout: 0.10
   hand_dropout_p: 0.5
+  hand_dropout_burst: 1.0       # mean length of a dropped run in frames (1 = independent frames)
   jitter: 0.01
   jitter_p: 0.5
   mirror_p: 0.0                 # mirroring is an ablation only (dominant-hand semantics)
@@ -69,8 +72,17 @@ train:
   grad_clip: 1.0
   early_stopping: {enabled: true, patience: 15, monitor: val_top1}
 
+pretrain:                       # E7: start from a model pretrained on another dataset (all layers but the head)
+  enabled: false
+  data: {root: null, task: LSA64, cameras: null, signers: all, n_classes: null}   # root null -> lsa64_npz_root
+  val_signer: true              # one pretraining signer (seeded) held out for early stopping
+  standardizer: target          # target: fit on the fine-tuning training set | pretrain: reuse the pretraining one
+  augment: {bank_size: 10, bank_min_samples: 0}                                     # merged over `augment`
+  train: {epochs: 60, steps_budget: null, warmup_steps: null,                      # merged over `train`
+          early_stopping: {enabled: true, patience: 15, monitor: val_top1}}
+
 eval:
-  conditions: [{name: clean}]   # list of {name, camera, fps, hand_dropout, jitter}
+  conditions: [{name: clean}]   # list of {name, camera, fps, hand_dropout, jitter, source, match_source}
   grid: null                    # {fps: [...], hand_dropout: [...], jitter: [...]} -> full factorial conditions
 
 output:

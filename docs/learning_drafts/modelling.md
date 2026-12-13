@@ -165,9 +165,27 @@ into a left-handed one, which changes its meaning for the dominant-hand conventi
 sequences that we deliberately damaged in webcam-like ways (lower frame rate by dropping frames, missing hands in
 10–30% of frames, jitter of 1–2% of the shoulder width). It measures robustness; it does not change the model.
 
+### Extractor shift
+The landmarks shipped with LSU-DS come from an older MediaPipe (Holistic); the webcam demo uses the newer MediaPipe
+Tasks, which (Sprint 1) finds the dominant hand in far fewer frames. A model can be robust to *simulated* noise and
+still fail on landmarks from a *different extractor*. So E3/E5 also test on the same recordings re-extracted with
+MediaPipe Tasks (`tasks_clean`), compared with the provided landmarks of exactly the same sequences
+(`provided_matched`), and E5 trains one variant with strong, bursty hand dropout (each hand missing in about half
+of the frames, in runs of ~0.2 s) to see whether training with missing hands closes that gap.
+
 ---
 
-## 6. Metrics
+## 6. Pretraining and fine-tuning (E7)
+**Transfer learning**: first train the model on a larger related dataset (LSA64, 64 Argentinian signs), then
+**fine-tune** it on the small target dataset (LSU-DS). Every layer except the last one (the classification head,
+whose size depends on the number of classes) starts from the pretrained weights, so the model begins with useful
+motion and handshape detectors instead of random ones. The question is whether this helps when only 1–3 training
+signers are available; we compare fine-tuned and from-scratch models under exactly the same learning-curve protocol
+and step budget.
+
+---
+
+## 7. Metrics
 - **Top-1 accuracy**: fraction of test sequences whose highest-scoring class is correct.
 - **Top-5 accuracy**: fraction whose correct class is among the 5 highest scores; useful for an interface that shows
   a short list of candidates.
@@ -183,7 +201,7 @@ sequences that we deliberately damaged in webcam-like ways (lower frame rate by 
 
 ---
 
-## 7. Baselines
+## 8. Baselines
 
 ### Logistic regression on summary statistics
 Ignore time order: for every feature channel compute the mean, standard deviation, minimum and maximum over the
@@ -202,7 +220,7 @@ compares the standardized hand features (hand shape + wrist position).
 
 ---
 
-## 8. Interview questions and answers
+## 9. Interview questions and answers
 
 1. **Why leave-one-signer-out instead of a random split?** A random split puts repetitions of the same person in
    training and test, so the model can memorise individual styles and the score overestimates performance for a new

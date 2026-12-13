@@ -1,7 +1,11 @@
-# E5 ablations (LOSO, T2, camera 0, 3 seeds): input parts, normalization and mirroring.
-# hands_pose is the E1 default (reuses the E1 checkpoints). hands_pose_face needs face landmarks in the .npz
-# (F > 0); with F = 0 the face channels are zeros and the run only repeats hands_pose (a warning is logged).
-# Model: set model.type to the E1 winner before running.
+# E5 ablations (LOSO, T2, camera 0, 3 seeds): input parts, normalization, mirroring, and training-time hand dropout.
+# Every variant is evaluated on clean provided data and on the extractor-shift conditions of E3 (Tasks landmarks of
+# the test signer, and the provided landmarks of the same matched sequences).
+# hands_pose is the E1 default (reuses the E1 checkpoints). hands_pose_face uses the face subset (F = 468 in the
+# provided files). hand_dropout_strong: each hand is removed in ~50% of the frames, in runs of ~5 frames (0.2 s),
+# for 80% of the training copies; Sprint 1 found the dominant hand in 97.3% of frames with the provided landmarks
+# but in only 58.0% with MediaPipe Tasks (docs/lsu_tasks_vs_provided.md), so this tests whether training with
+# missing hands closes the extractor gap. Model: set model.type to the E1 winner before running.
 experiment: e5_ablations
 model: {type: gru}
 variants:
@@ -12,3 +16,9 @@ variants:
   - {name: no_norm, features: {normalize: false, hand_local: false}}       # raw image coordinates only
   - {name: align_rotation, features: {align_rotation: true}}               # + shoulder-line rotation alignment
   - {name: mirror_aug, augment: {mirror_p: 0.5}}                           # + mirroring with left/right swap
+  - {name: hand_dropout_strong, augment: {hand_dropout: 0.5, hand_dropout_p: 0.8, hand_dropout_burst: 5}}
+eval:
+  conditions:
+    - {name: clean}
+    - {name: provided_matched, match_source: tasks}
+    - {name: tasks_clean, source: tasks}

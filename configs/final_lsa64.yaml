@@ -1,0 +1,25 @@
+# Final *demo* model (scripts/train_final.py), NOT an evaluation: LSA64 (64 signs, 10 signers, 5 repetitions),
+# landmarks extracted with MediaPipe Tasks (scripts/extract_lsa64.py, grayscale frames, 25 fps, width 960), trained
+# on all signers except one validation signer used only for early stopping; there is no test signer.
+# This is the model for the PUBLIC demo: the LSU-DS license does not allow sharing LSU-DS-trained weights
+# (docs/lsu_license_notes.md). LSA64: non-commercial use with citation (docs/lsa64_notes.md).
+#
+#   uv run python scripts/train_final.py --config configs/final_lsa64.yaml
+#   -> <checkpoints_root>/final/final_lsa64/gru_seed0.pt (+ .json), outside the repo
+#
+# Architecture: same choice as final_lsu_t2.yaml (best E1 model; default GRU).
+experiment: final_lsa64
+seeds: [0]
+threads: 2
+data:
+  root: null                    # null -> get_path("lsa64_npz_root") for task LSA64 (configs/paths.yaml)
+  task: LSA64
+  train_cameras: [0]            # LSA64 has one camera, stored as camera 0 in index.csv
+  signers: all
+  exclude: []
+  n_classes: 64
+model: {type: gru}
+final:
+  val_signer: auto
+  seed: 0
+  subdir: final

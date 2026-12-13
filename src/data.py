@@ -204,6 +204,19 @@ def _unpack(z) -> tuple[list[dict], pd.DataFrame]:
     return seqs, df
 
 
+def index_with_stats(root: str | Path, task: str, cameras: Iterable[int] | None = None,
+                     signers: Iterable[int] | None = None) -> tuple[pd.DataFrame, str, str]:
+    """Filtered index (same row order as RawDataset.df) with file_size / file_mtime_ns, without loading any .npz;
+    returns (df, index.csv fingerprint, files fingerprint). Raises if nothing matches or a file is missing."""
+    root = Path(root)
+    fp = index_fingerprint(root)
+    df = filter_index(load_index(root), task, cameras, signers)
+    if df.empty:
+        raise ValueError(f"no sequences for task={task} cameras={cameras} signers={signers} in {root}")
+    df, files_fp = add_file_stats(df, root)
+    return df, fp, files_fp
+
+
 def load_raw_dataset(root: str | Path | None = None, task: str = "T2", cameras: Iterable[int] | None = None,
                      signers: Iterable[int] | None = None, cache_root: str | Path | None = None,
                      use_cache: bool = True) -> RawDataset:
@@ -211,11 +224,7 @@ def load_raw_dataset(root: str | Path | None = None, task: str = "T2", cameras: 
     root = resolve_root(root, task)
     cameras = sorted(int(c) for c in cameras) if cameras is not None else None
     signers = sorted(int(s) for s in signers) if signers is not None else None
-    fp = index_fingerprint(root)
-    df = filter_index(load_index(root), task, cameras, signers)
-    if df.empty:
-        raise ValueError(f"no sequences for task={task} cameras={cameras} signers={signers} in {root}")
-    df, files_fp = add_file_stats(df, root)
+    df, fp, files_fp = index_with_stats(root, task, cameras, signers)
     key = _raw_key(root, fp, task, cameras, signers, files_fp)
     cache_dir = Path(cache_root) if cache_root else get_path("cache_root")
     cache_file = cache_dir / "raw" / f"raw_{task}_{key}.npz"

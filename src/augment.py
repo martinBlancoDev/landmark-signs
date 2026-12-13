@@ -44,8 +44,9 @@ class AugmentConfig:
     speed_min: float = 0.8         # two-segment time warp, each segment speed in [speed_min, speed_max]
     speed_max: float = 1.2
     speed_p: float = 0.8
-    hand_dropout: float = 0.10     # per-hand, per-frame drop probability
+    hand_dropout: float = 0.10     # per-hand, per-frame drop probability (whole hand: all 21 points at once)
     hand_dropout_p: float = 0.5
+    hand_dropout_burst: float = 1.0  # mean length (frames) of a dropped run; 1 = independent frames
     jitter: float = 0.01           # Gaussian sigma in shoulder widths
     jitter_p: float = 0.5
     mirror_p: float = 0.0          # horizontal mirroring + left/right swap (ablation only; OFF by default)
@@ -154,14 +155,34 @@ def jitter(seq: Mapping[str, Any], rng: np.random.Generator, sigma_rel: float) -
     return _apply_xy(out, lambda p: p + rng.normal(0.0, sigma, p.shape))
 
 
-def landmark_dropout(seq: Mapping[str, Any], rng: np.random.Generator, p_hand: float, p_face: float = 0.0) -> dict:
-    """Drop each hand (and optionally the face) independently in random frames (Bernoulli per frame)."""
+def dropout_mask(rng: np.random.Generator, n: int, p: float, burst: float = 1.0) -> np.ndarray:
+    """Frames to drop, a fraction p on average. burst = mean length of a dropped run: 1 -> independent Bernoulli
+    frames; > 1 -> a two-state Markov chain (P(drop -> keep) = 1 / burst, stationary drop fraction p), which mimics
+    a tracker that loses a hand for a while (MediaPipe Tasks in VIDEO mode)."""
+    if p <= 0:
+        return np.zeros(n, dtype=bool)
+    if burst <= 1 or p >= 1:
+        return rng.random(n) < p
+    b = 1.0 / burst
+    a = min(1.0, p * b / (1.0 - p))
+    u = rng.random(n + 1)
+    out = np.zeros(n, dtype=bool)
+    state = bool(u[0] < p)
+    for t in range(n):
+        out[t] = state
+        state = bool(u[t + 1] >= b) if state else bool(u[t + 1] < a)
+    return out
+
+
+def landmark_dropout(seq: Mapping[str, Any], rng: np.random.Generator, p_hand: float, p_face: float = 0.0,
+                     burst: float = 1.0) -> dict:
+    """Drop each hand (and optionally the face) independently in random frames (see dropout_mask)."""
     out = copy_sequence(seq)
     n = n_frames(out)
     for part in ("left", "right"):
-        _drop_frames(out, part, rng.random(n) < p_hand)
+        _drop_frames(out, part, dropout_mask(rng, n, p_hand, burst))
     if p_face > 0 and out["face"].shape[1]:
-        _drop_frames(out, "face", rng.random(n) < p_face)
+        _drop_frames(out, "face", dropout_mask(rng, n, p_face, burst))
     return out
 
 
@@ -211,7 +232,7 @@ def augment_sequence(seq: Mapping[str, Any], rng: np.random.Generator, cfg: Augm
         sx, sy = rng.uniform(1 - cfg.scale, 1 + cfg.scale, size=2)
         out = scale_xy(out, sx, sy)
     if cfg.hand_dropout > 0 and rng.random() < cfg.hand_dropout_p:
-        out = landmark_dropout(out, rng, cfg.hand_dropout)
+        out = landmark_dropout(out, rng, cfg.hand_dropout, burst=cfg.hand_dropout_burst)
     if cfg.jitter > 0 and rng.random() < cfg.jitter_p:
         out = jitter(out, rng, cfg.jitter)
     return out

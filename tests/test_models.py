@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from landmark_signs.models import build_model, count_params, model_spec
+from landmark_signs.models import build_model, count_params, model_spec, transfer_weights
 from landmark_signs.train import load_config
 from landmark_signs.paths import REPO_ROOT
 
@@ -48,6 +48,17 @@ def test_masked_frames_do_not_matter(kind):
     x2[:, 20:] = 100 * torch.randn(2, 12, 16)
     with torch.no_grad():
         torch.testing.assert_close(m(x, mask), m(x2, mask))
+
+
+@pytest.mark.parametrize("kind", ["gru", "transformer"])
+def test_transfer_weights_keeps_encoder_and_skips_new_head(kind):
+    src = build_model(spec(kind), in_dim=223, n_classes=64, T=32)
+    dst = build_model(spec(kind), in_dim=223, n_classes=23, T=32)
+    loaded, skipped = transfer_weights(dst, src.state_dict())
+    assert len(skipped) == 2 and all(k.startswith("head") for k in skipped)  # final linear weight + bias
+    sd_src, sd_dst = src.state_dict(), dst.state_dict()
+    for k in loaded:
+        torch.testing.assert_close(sd_src[k], sd_dst[k])
 
 
 def test_unknown_model():

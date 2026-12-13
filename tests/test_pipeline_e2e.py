@@ -5,6 +5,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import torch
+from synthetic import make_dataset
+
 import landmark_signs.train as train_mod
 from landmark_signs.aggregate import aggregate, load_results
 from landmark_signs.data import load_sequence
@@ -20,7 +23,23 @@ from landmark_signs.train import (
 
 
 def read(cfg):
-    return pd.read_csv(f"{cfg['output']['results_dir']}/{cfg['experiment']}.csv", dtype={"config_hash": str})
+    return pd.read_csv(f"{cfg['output']['results_dir']}/{cfg['experiment']}.csv",
+                       dtype={"config_hash": str, "init_key": str})
+
+
+@pytest.fixture(scope="module")
+def tasks_root(tmp_path_factory):
+    """A second extraction of the same recordings (other noise), signer 4 not extracted."""
+    root = tmp_path_factory.mktemp("tasks")
+    make_dataset(root, n_classes=4, n_reps=2, cameras=(0,), seed=1, signers=(1, 2, 3))
+    return root
+
+
+@pytest.fixture(scope="module")
+def lsa64_root(tmp_path_factory):
+    root = tmp_path_factory.mktemp("lsa64")
+    make_dataset(root, n_signers=3, n_classes=6, n_reps=2, task="LSA64", seed=2)
+    return root
 
 
 def test_loso_gru_rows_resume_and_aggregate(make_cfg, tmp_path):
@@ -151,6 +170,9 @@ def test_degradations_cameras_and_checkpoint_reuse(make_cfg, tmp_path, monkeypat
         **common, "variants": [{"name": "gru", "model": {"type": "gru"}}],
         "eval.conditions": [{"name": "clean"}, {"name": "test_cam1", "camera": 1}],
         "eval.grid": {"fps": [25, 10], "hand_dropout": [0.0, 0.3], "jitter": [0.02]}})
+    run_experiment(cfg, dry_run=True)  # the dry-run already knows the E1 checkpoint will be reused
+    assert "dry-run summary: 1 pending jobs: {'reuse': 1}" in (tmp_path / "logs" / "e3_robustness.log").read_text(
+        encoding="utf-8")
     run_experiment(cfg)
     df = read(cfg)
     assert len(df) == 2 + 4
@@ -168,6 +190,67 @@ def test_degradations_cameras_and_checkpoint_reuse(make_cfg, tmp_path, monkeypat
     run_experiment(cfg2)
     df2 = read(cfg2)
     assert (df2["checkpoint_reused"] == 0).all() and df2["train_key"].iloc[0] != e1["train_key"].iloc[0]
+
+
+def test_extractor_shift_conditions(make_cfg, tasks_root, tmp_path):
+    cfg = make_cfg("e5_ablations.yaml", {"protocol.test_signers": [1, 4], "train.epochs": 1,
+                                         "variants": [{"name": "hands_pose"}],
+                                         "data.sources.tasks": str(tasks_root)})
+    run_experiment(cfg)
+    df = read(cfg).set_index(["fold", "condition"])
+    assert len(df) == 2 * 3
+    for c in ("clean", "provided_matched", "tasks_clean"):
+        assert df.loc[("S01", c), "status"] == "ok" and df.loc[("S01", c), "n_test"] == 8
+    assert df.loc[("S04", "clean"), "status"] == "ok"  # signer 4 has no Tasks extraction:
+    for c in ("provided_matched", "tasks_clean"):
+        assert df.loc[("S04", c), "status"] == "no_test_data" and np.isnan(df.loc[("S04", c), "top1"])
+    preds = np.load(next((tmp_path / "raw" / "e5_ablations").glob("*S01*tasks_clean.npz")))
+    assert all("S01" in str(x) for x in preds["path"])  # read from the Tasks root
+    # no Tasks root at all -> no_test_data rows, the run does not fail
+    cfg2 = make_cfg("e5_ablations.yaml", {"experiment": "e5_no_tasks", "protocol.test_signers": [1],
+                                          "model.type": "logreg", "model.logreg.C": [1.0],
+                                          "variants": [{"name": "hands_pose"}],
+                                          "data.sources.tasks": str(tmp_path / "missing")})
+    run_experiment(cfg2)
+    st = read(cfg2).set_index("condition")["status"]
+    assert st["clean"] == "ok" and st["tasks_clean"] == "no_test_data" and st["provided_matched"] == "no_test_data"
+
+
+def test_e7_pretrain_finetune_and_reuse(make_cfg, lsa64_root, tmp_path):
+    lc = {"augment.bank_size": 2, "train.steps_budget": 4, "train.warmup_steps": 1, "protocol.ks": [1],
+          "protocol.n_draws": 1, "protocol.n_test_signers": 1}
+    pre = {"pretrain.data.root": str(lsa64_root), "pretrain.train.epochs": 2, "pretrain.augment.bank_size": 2}
+    cfg = make_cfg("e7_lsa64_pretrain.yaml", {**lc, **pre})
+    run_experiment(cfg)
+    df = read(cfg)
+    assert len(df) == 4 and (df["status"] == "ok").all()
+    pt, sc = df[df["variant"].str.startswith("lsa64")], df[df["variant"].str.startswith("scratch")]
+    assert sc["init_key"].isna().all() and pt["init_key"].nunique() == 1  # one pretraining, shared
+    ck_path = tmp_path / "ckpt" / f"pretrain_gru_{pt['init_key'].iloc[0]}.pt"
+    ck = torch.load(ck_path, weights_only=True)
+    assert ck["n_classes"] == 64 and ck["kind"] == "pretrain" and ck["task"] == "LSA64"
+    assert (pt["n_params"] == sc["n_params"].iloc[0]).all()  # same architecture, 23-class head
+    # E2 with the same settings has the same training keys as the scratch variants -> reuses those checkpoints
+    e2 = make_cfg("e2_learning_curve.yaml", lc)
+    run_experiment(e2)
+    d2 = read(e2)
+    assert (d2["checkpoint_reused"] == 1).all() and set(d2["train_key"]) == set(sc["train_key"])
+    # another E7 run finds every checkpoint by key, including the pretrained one (dry-run says so)
+    cfg3 = make_cfg("e7_lsa64_pretrain.yaml", {**lc, **pre, "experiment": "e7_again"})
+    run_experiment(cfg3, dry_run=True)
+    logtxt = (tmp_path / "logs" / "e7_again.log").read_text(encoding="utf-8")
+    assert "{'reuse': 2, 'reuse + pretrained reuse': 2}" in logtxt
+    mtime = ck_path.stat().st_mtime_ns
+    run_experiment(cfg3)
+    assert (read(cfg3)["checkpoint_reused"] == 1).all() and ck_path.stat().st_mtime_ns == mtime
+    # a new fine-tuning setting (other step budget) trains new fine-tuned models from the SAME pretrained checkpoint
+    cfg4 = make_cfg("e7_lsa64_pretrain.yaml", {**lc, **pre, "experiment": "e7_budget3", "train.steps_budget": 3,
+                                               "variants": [{"name": "lsa64_reps_all", "pretrain": {"enabled": True}}]})
+    run_experiment(cfg4)
+    d4 = read(cfg4)
+    assert (d4["checkpoint_reused"] == 0).all() and (d4["init_key"] == pt["init_key"].iloc[0]).all()
+    assert "pretrained checkpoint found by key" in (tmp_path / "logs" / "e7_budget3.log").read_text(encoding="utf-8")
+    assert ck_path.stat().st_mtime_ns == mtime
 
 
 def test_transformer_and_dtw_quick(make_cfg):

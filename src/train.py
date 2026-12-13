@@ -43,7 +43,15 @@ from torch import nn
 
 from landmark_signs.augment import AugmentConfig, augment_sequence, degrade
 from landmark_signs.baselines import DTWKNN, LogRegBaseline
-from landmark_signs.data import RawDataset, feature_tensor, label_names, load_raw_dataset, n_classes_for
+from landmark_signs.data import (
+    RawDataset,
+    feature_tensor,
+    index_with_stats,
+    label_names,
+    load_raw_dataset,
+    n_classes_for,
+    resolve_root,
+)
 from landmark_signs.features import (
     FEATURES_VERSION,
     FeatureConfig,
@@ -53,9 +61,16 @@ from landmark_signs.features import (
     feature_layout,
 )
 from landmark_signs.metrics import classification_metrics
-from landmark_signs.models import build_model, count_params, model_spec
+from landmark_signs.models import build_model, count_params, model_spec, transfer_weights
 from landmark_signs.paths import REPO_ROOT, get_path
-from landmark_signs.splits import Split, learning_curve_splits, loso_splits, pick_test_signers, subsample_repetitions
+from landmark_signs.splits import (
+    Split,
+    choose_val_signer,
+    learning_curve_splits,
+    loso_splits,
+    pick_test_signers,
+    subsample_repetitions,
+)
 
 TRAIN_VERSION = 1
 log = logging.getLogger("landmark_signs")
@@ -65,7 +80,7 @@ RESULT_COLUMNS = [
     "train_cameras", "test_cameras", "test_signer", "val_signer", "train_signers", "k", "draw", "reps", "n_train",
     "n_val", "n_test", "n_classes", "top1", "top5", "macro_f1", "val_top1", "best_epoch", "epochs_run", "steps_run",
     "n_params", "train_time_s", "infer_ms_per_seq", "feat_ms_per_seq", "feature_hash", "train_key",
-    "checkpoint_reused", "code_fingerprint", "data_fingerprint", "git_commit", "timestamp", "confusion_file",
+    "init_key", "checkpoint_reused", "code_fingerprint", "data_fingerprint", "git_commit", "timestamp", "confusion_file",
 ]
 KEY_COLUMNS = ("experiment", "variant", "fold", "seed", "condition", "config_hash")
 NEURAL = ("gru", "transformer")
@@ -134,6 +149,11 @@ class Condition:
     fps: float | None = None         # frame dropping to this fps (None / >= native = no change)
     hand_dropout: float = 0.0        # fraction of frames without each hand
     jitter: float = 0.0              # Gaussian sigma in shoulder widths
+    # Extractor shift (E3/E5): read the test sequences from another landmark root, e.g. "tasks" ->
+    # data.sources.tasks or get_path("lsu_npz_tasks_root"), matched to the main data by
+    # (task, signer, label_idx, repetition, camera). Missing files -> status no_test_data.
+    source: str | None = None
+    match_source: str | None = None  # main data, restricted to the sequences that also exist in that source
 
     @property
     def degraded(self) -> bool:
@@ -205,9 +225,11 @@ def result_config(vcfg: Mapping[str, Any], cond: Condition) -> dict:
     c = {k: copy.deepcopy(v) for k, v in vcfg.items() if k not in _NON_RESULT_KEYS}
     c["model"] = model_spec(vcfg["model"])               # only the active model type's parameters
     c.get("data", {}).pop("root", None)                   # location, not content
+    c.get("data", {}).pop("sources", None)
     for k in _NON_RESULT_PROTOCOL:
         c.get("protocol", {}).pop(k, None)
-    c["condition"] = {k: getattr(cond, k) for k in ("name", "camera", "fps", "hand_dropout", "jitter")}
+    c["condition"] = {k: getattr(cond, k) for k in ("name", "camera", "fps", "hand_dropout", "jitter", "source",
+                                                    "match_source")}
     return c
 
 
@@ -308,7 +330,8 @@ def measure_inference_ms(model: nn.Module, T: int, D: int, n: int = 50, warmup: 
 
 def train_neural(Xtr: np.ndarray, Mtr: np.ndarray, ytr: np.ndarray, Zva: np.ndarray | None, Mva: np.ndarray | None,
                  yva: np.ndarray | None, model_cfg: Mapping[str, Any], train_cfg: Mapping[str, Any], n_classes: int,
-                 seed: int, transform=None) -> tuple[nn.Module, dict]:
+                 seed: int, transform=None, init_state: Mapping[str, torch.Tensor] | None = None
+                 ) -> tuple[nn.Module, dict]:
     """Train a neural model.
 
     Xtr [n, B, T, D] holds B (augmented) copies per training sample (float16 or float32); `transform` (the
@@ -317,10 +340,15 @@ def train_neural(Xtr: np.ndarray, Mtr: np.ndarray, ytr: np.ndarray, Zva: np.ndar
     Schedule: AdamW, linear warmup (`warmup_steps`, or `warmup_epochs` x steps per epoch), cosine decay over the
     total number of steps = `steps_budget` exactly when set, else epochs x ceil(n / batch_size). Validation and early
     stopping run once per epoch (every ceil(n / batch_size) steps); the best weights are restored.
+    init_state (fine-tuning): pretrained weights copied into every layer whose name and shape match (the
+    classification head of another size is skipped and stays freshly initialized).
     """
     set_seed(seed)
     n, B, T, D = Xtr.shape
     model = build_model(model_cfg, D, n_classes, T)
+    if init_state is not None:
+        loaded, skipped = transfer_weights(model, init_state)
+        log.debug("  initialized %d tensors from the pretrained model; skipped %s", len(loaded), skipped)
     opt = torch.optim.AdamW(_param_groups(model, float(train_cfg["weight_decay"])), lr=float(train_cfg["lr"]))
     bs = int(train_cfg["batch_size"])
     spe = max(1, math.ceil(n / bs))
@@ -452,6 +480,16 @@ def _fmt_time(s: float) -> str:
     return f"{s // 3600}h{(s % 3600) // 60:02d}m" if s >= 3600 else f"{s // 60}m{s % 60:02d}s"
 
 
+MATCH_COLUMNS = ("task", "signer", "label_idx", "repetition", "camera")
+
+
+def _files_fp(df: pd.DataFrame, idx: np.ndarray) -> str:
+    """Order-independent fingerprint of (path, size, mtime) of the rows idx: re-extracted data -> new key."""
+    sub = df.iloc[idx]
+    cols = [c for c in ("path", "file_size", "file_mtime_ns") if c in sub.columns]
+    return config_hash(sorted(map(tuple, sub[cols].astype(str).to_numpy().tolist())))
+
+
 def _repo_path(p: str | Path) -> Path:
     p = Path(p)
     return p if p.is_absolute() else REPO_ROOT / p
@@ -527,8 +565,12 @@ class ExperimentRunner:
         self.cache_root = Path(out["cache_root"]) if out.get("cache_root") else get_path("cache_root")
         self.ckpt_root = Path(out["checkpoints_root"]) if out.get("checkpoints_root") else get_path("checkpoints_root")
         self.raw_root = _results_raw_root(out) / run
-        self._feat_memo: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self._feat_memo: dict[tuple[str, str], tuple[np.ndarray, np.ndarray]] = {}
         self._bank: tuple[tuple, AugBank] | None = None
+        self._sources: dict[str, RawDataset | None] = {}
+        self._lookup: dict[str, dict[tuple, int]] = {}
+        self._pretrained: dict[str, tuple[dict, Standardizer]] = {}
+        self._pindex: dict[tuple, pd.DataFrame] = {}
         self.git = git_commit()
         self.code_fp = code_fingerprint()
 
@@ -579,21 +621,146 @@ class ExperimentRunner:
             cams |= {c.camera for c in expand_conditions(v.get("eval") or {}) if c.camera is not None}
         return sorted(cams)
 
-    def features(self, fcfg: FeatureConfig) -> tuple[np.ndarray, np.ndarray]:
-        h = fcfg.hash()
-        if fcfg.use_face and not any(np.asarray(sq["face_mask"]).any() for sq in self.raw.sequences):
-            log.warning("use_face=True but no sequence has face landmarks: the face channels are all zeros")
+    def features(self, fcfg: FeatureConfig, raw: RawDataset | None = None) -> tuple[np.ndarray, np.ndarray]:
+        raw = raw or self.raw
+        h = (raw.key, fcfg.hash())
         if h not in self._feat_memo:
-            if len(self._feat_memo) >= 2:
+            if fcfg.use_face and not any(np.asarray(sq["face_mask"]).any() for sq in raw.sequences):
+                log.warning("use_face=True but no sequence has face landmarks: the face channels are all zeros")
+            if len(self._feat_memo) >= 3:
                 self._feat_memo.pop(next(iter(self._feat_memo)))
-            self._feat_memo[h] = feature_tensor(self.raw, fcfg, self.cache_root, self.out.get("use_cache", True))
+            self._feat_memo[h] = feature_tensor(raw, fcfg, self.cache_root, self.out.get("use_cache", True))
         return self._feat_memo[h]
 
-    def bank(self, fcfg: FeatureConfig, acfg: AugmentConfig, seed: int) -> AugBank:
-        key = (fcfg.hash(), config_hash(acfg.to_dict()), seed)
+    def bank(self, fcfg: FeatureConfig, acfg: AugmentConfig, seed: int, raw: RawDataset | None = None) -> AugBank:
+        raw = raw or self.raw
+        key = (raw.key, fcfg.hash(), config_hash(acfg.to_dict()), seed)
         if self._bank is None or self._bank[0] != key:
-            self._bank = (key, AugBank(self.raw, fcfg, acfg, seed))
+            self._bank = (key, AugBank(raw, fcfg, acfg, seed))
         return self._bank[1]
+
+    # ------------------------------------------------------------------------- other landmark sources (E3/E5) --
+    def source_root(self, name: str) -> Path:
+        explicit = (self.cfg["data"].get("sources") or {}).get(name)
+        if explicit:
+            return Path(explicit)
+        try:
+            return get_path(f"lsu_npz_{name}_root")
+        except KeyError:
+            return get_path("cache_root").parent / f"lsu_npz_{name}"
+
+    def source_raw(self, name: str) -> RawDataset | None:
+        """The same task/cameras read from another landmark root (None if unavailable -> no_test_data rows)."""
+        if name not in self._sources:
+            root = self.source_root(name)
+            raw = None
+            if not (root / "index.csv").exists():
+                log.warning("source %r: no %s -> its conditions get status no_test_data", name, root / "index.csv")
+            else:
+                try:
+                    raw = load_raw_dataset(root, self.task, self.cams, None, self.cache_root,
+                                           self.out.get("use_cache", True))
+                    log.info("source %r: %d sequences from %s", name, len(raw), root)
+                except (ValueError, FileNotFoundError) as e:
+                    log.warning("source %r unusable (%s) -> status no_test_data", name, e)
+            self._sources[name] = raw
+            if raw is not None:
+                keys = raw.df[list(MATCH_COLUMNS)].astype(str).itertuples(index=False, name=None)
+                self._lookup[name] = {k: j for j, k in enumerate(keys)}
+        return self._sources[name]
+
+    def match(self, idx: np.ndarray, name: str) -> tuple[np.ndarray, np.ndarray]:
+        """Main-data rows idx that exist in source `name` (by MATCH_COLUMNS) and their row indices there."""
+        if self.source_raw(name) is None or len(idx) == 0:
+            return np.zeros(0, np.int64), np.zeros(0, np.int64)
+        lookup = self._lookup[name]
+        keys = self.raw.df.iloc[idx][list(MATCH_COLUMNS)].astype(str).itertuples(index=False, name=None)
+        pairs = [(int(i), lookup[k]) for i, k in zip(idx, keys) if k in lookup]
+        if not pairs:
+            return np.zeros(0, np.int64), np.zeros(0, np.int64)
+        a, b = zip(*pairs)
+        return np.asarray(a, np.int64), np.asarray(b, np.int64)
+
+    # ---------------------------------------------------------------------------------- pretraining (E7) --
+    def pretrain_plan(self, job: Job, fcfg: FeatureConfig) -> dict | None:
+        """Everything that defines the pretraining run of a job (None if pretrain.enabled is false). Computed from
+        the pretraining index.csv and file stats only, so dry-runs can look the checkpoint up by its key."""
+        p = job.cfg.get("pretrain") or {}
+        if not p.get("enabled"):
+            return None
+        pdata = p.get("data") or {}
+        ptask = str(pdata.get("task", "LSA64"))
+        root = resolve_root(pdata.get("root"), ptask)
+        cams = None if pdata.get("cameras") in (None, "all") else [int(c) for c in pdata["cameras"]]
+        signers = None if pdata.get("signers", "all") == "all" else [int(s) for s in pdata["signers"]]
+        mkey = (str(root), ptask, str(cams), str(signers))
+        if mkey not in self._pindex:
+            self._pindex[mkey] = index_with_stats(root, ptask, cams, signers)[0]
+        df = self._pindex[mkey]
+        all_s = sorted(int(s) for s in df["signer"].unique())
+        val = choose_val_signer(all_s, job.seed, 0) if p.get("val_signer", True) and len(all_s) > 1 else None
+        sig = df["signer"].to_numpy()
+        tr, va = np.flatnonzero(sig != val), np.flatnonzero(sig == val)
+        ptrain = deep_merge(job.cfg["train"], p.get("train") or {})
+        paug = deep_merge(job.cfg["augment"], p.get("augment") or {})
+        pmodel = model_spec(job.cfg["model"])
+        n_cls = int(pdata.get("n_classes") or n_classes_for(ptask, df))
+        payload = {"v": TRAIN_VERSION, "kind": "pretrain", "task": ptask, "train_files": _files_fp(df, tr),
+                   "val_files": _files_fp(df, va), "features": fcfg.to_dict(), "feature_hash": fcfg.hash(),
+                   "features_version": FEATURES_VERSION, "code": self.code_fp, "augment": paug, "model": pmodel,
+                   "train": ptrain, "seed": job.seed, "n_classes": n_cls}
+        key = config_hash(payload)
+        return {"key": key, "path": self.ckpt_root / f"pretrain_{pmodel['type']}_{key}.pt", "root": root,
+                "task": ptask, "cameras": cams, "signers": signers, "val": val, "train": ptrain, "augment": paug,
+                "model": pmodel, "n_classes": n_cls, "payload": payload,
+                "standardizer": p.get("standardizer", "target")}
+
+    def pretrained(self, plan: dict, fcfg: FeatureConfig, seed: int) -> tuple[dict, Standardizer]:
+        """(state_dict, standardizer) of the pretrained model: loaded by key if the checkpoint exists, else trained."""
+        key = plan["key"]
+        if key in self._pretrained:
+            return self._pretrained[key]
+        path = plan["path"]
+        if self.out.get("reuse_checkpoints", True) and path.exists():
+            ck = torch.load(path, map_location="cpu", weights_only=True)
+            log.info("pretrained checkpoint found by key: %s", path)
+        else:
+            t0 = time.time()
+            raw = load_raw_dataset(plan["root"], plan["task"], plan["cameras"], plan["signers"], self.cache_root,
+                                   self.out.get("use_cache", True))
+            val = plan["val"]
+            tr = raw.select([s for s in raw.df["signer"].unique() if s != val])
+            va = raw.select([val]) if val is not None else np.zeros(0, np.int64)
+            if _files_fp(raw.df, tr) != plan["payload"]["train_files"]:
+                raise RuntimeError("pretraining files changed between planning and loading; rerun")
+            log.info("=== pretraining %s on %s: %d train / %d val sequences (validation signer %s), %d classes",
+                     plan["model"]["type"], plan["task"], len(tr), len(va), val, plan["n_classes"])
+            layout = feature_layout(fcfg)
+            X, M = self.features(fcfg, raw)
+            std = Standardizer.fit(X[tr], layout)
+            acfg = AugmentConfig.from_dict(plan["augment"])
+            if acfg.enabled:
+                copies = max(1, int(acfg.bank_size), math.ceil(int(acfg.bank_min_samples) / len(tr)))
+                Xb, Mb = self.bank(fcfg, acfg, seed, raw).get(tr, copies)
+            else:
+                Xb, Mb = X[tr][:, None], M[tr][:, None]
+            y = raw.labels
+            model, info = train_neural(Xb, Mb, y[tr], std.transform(X[va]) if len(va) else None,
+                                       M[va] if len(va) else None, y[va] if len(va) else None, plan["model"],
+                                       plan["train"], plan["n_classes"], seed, transform=std.transform)
+            save_checkpoint(path, model, {
+                "kind": "pretrain", "model_cfg": plan["model"], "feature_cfg": fcfg.to_dict(),
+                "standardizer": std.to_dict(), "in_dim": layout.dim, "n_classes": plan["n_classes"], "T": fcfg.T,
+                "task": plan["task"], "labels": label_names(plan["task"], plan["n_classes"]),
+                "train_signers": sorted(int(s) for s in raw.df["signer"].unique() if s != val), "val_signer": val,
+                "seed": seed, "train_key": key, "key_payload": json.dumps(plan["payload"], default=str),
+                "info": {k: (float(x) if isinstance(x, (int, float, np.floating)) else x) for k, x in info.items()}})
+            log.info("=== pretraining done in %s: val top-1 %.3f, best epoch %s -> %s", _fmt_time(time.time() - t0),
+                     info["val_top1"], info["best_epoch"], path)
+            ck = {"state_dict": model.state_dict(), "standardizer": std.to_dict()}
+        out = (ck["state_dict"], Standardizer.from_dict(ck["standardizer"]))
+        self._pretrained[key] = out
+        return out
 
     # -------------------------------------------------------------------------------------------------- run --
     def run(self, dry_run: bool = False, max_jobs: int | None = None) -> pd.DataFrame:
@@ -616,6 +783,7 @@ class ExperimentRunner:
         task = str(data["task"])
         signers = None if data.get("signers", "all") == "all" else [int(s) for s in data["signers"]]
         cams = self._cameras_needed()
+        self.task, self.cams = task, cams
         log.info("=== experiment %s | task %s | cameras %s | git %s", self.name, task, cams, self.git)
         self.raw = load_raw_dataset(data.get("root"), task, cams, signers, self.cache_root,
                                     self.out.get("use_cache", True))
@@ -635,9 +803,13 @@ class ExperimentRunner:
         if max_jobs is not None:
             todo = todo[:max_jobs]
         if dry_run:
+            counts: dict[str, int] = {}
             for j, missing in todo:
-                log.info("  [dry-run] %s %s seed=%d conditions=%s", j.variant, j.split.fold, j.seed,
-                         [c.name for c in missing])
+                plan = self.checkpoint_plan(j)
+                counts[plan] = counts.get(plan, 0) + 1
+                log.info("  [dry-run] %s %s seed=%d -> %s | conditions=%s", j.variant, j.split.fold, j.seed, plan,
+                         [c.name for c in missing][:6] + (["..."] if len(missing) > 6 else []))
+            log.info("dry-run summary: %d pending jobs: %s", len(todo), counts)
             return pd.DataFrame()
         all_rows = []
         t_start = time.time()
@@ -702,9 +874,14 @@ class ExperimentRunner:
         info: dict[str, Any] = {"val_top1": float("nan"), "best_epoch": "", "epochs_run": "", "train_time_s": 0.0}
         reused = False
         train_key = ""
+        init_key = ""
         t0 = time.time()
 
         if mtype in NEURAL:
+            plan = self.pretrain_plan(job, fcfg)
+            init_key = plan["key"] if plan else ""
+            if plan and plan["standardizer"] == "pretrain":
+                std = self.pretrained(plan, fcfg, job.seed)[1]
             train_key = self._train_key(job, fcfg, tr, va)
             ckpt = self.ckpt_root / f"{mtype}_{train_key}.pt"
             if self.out.get("reuse_checkpoints", True) and ckpt.exists():
@@ -712,13 +889,14 @@ class ExperimentRunner:
                 info.update(meta.get("info", {}))
                 reused = True
             else:
-                model, info = self._fit_neural(job, fcfg, layout, std, X, M, y, tr, va)
+                init_state = self.pretrained(plan, fcfg, job.seed)[0] if plan else None
+                model, info = self._fit_neural(job, fcfg, layout, std, X, M, y, tr, va, init_state)
                 if self.out.get("save_checkpoints", True):
                     save_checkpoint(ckpt, model, {
                         "model_cfg": model_spec(v["model"]), "feature_cfg": fcfg.to_dict(), "standardizer": std.to_dict(),
                         "in_dim": layout.dim, "n_classes": self.n_classes, "T": fcfg.T, "task": v["data"]["task"],
                         "labels": self.class_names, "train_signers": list(sp.train_signers),
-                        "val_signer": sp.val_signer, "seed": job.seed, "train_key": train_key,
+                        "val_signer": sp.val_signer, "seed": job.seed, "train_key": train_key, "init_key": init_key,
                         "key_payload": json.dumps(self._train_key_payload(job, fcfg, tr, va), default=str),
                         "info": {k: (float(x) if isinstance(x, (int, float, np.floating)) else x)
                                  for k, x in info.items()}})
@@ -747,17 +925,22 @@ class ExperimentRunner:
                 rng = np.random.default_rng([job.seed, sp.test_signer, 606])
                 k = min(len(te), int(v["model"]["dtw"]["max_test"]))
                 te = np.sort(rng.choice(te, size=k, replace=False))
+            eval_raw, eval_idx = self.raw, te
+            src = cond.source or cond.match_source
+            if src:  # extractor shift: the same recordings, landmarks from another extractor
+                te, src_idx = self.match(te, src)
+                eval_raw, eval_idx = (self._sources[src], src_idx) if cond.source else (self.raw, te)
             if len(te) == 0:  # recorded (status no_test_data) so resume does not retry it and aggregation sees it
                 log.warning("no test sequences for %s %s %s", job.variant, sp.fold, cond.name)
                 status, met, feat_ms, cm_file = "no_test_data", {"top1": nan, "top5": nan, "macro_f1": nan}, nan, ""
             else:
-                Xte, Mte, feat_ms = self._test_features(te, fcfg, cond, job.seed)
+                Xte, Mte, feat_ms = self._test_features(eval_raw, eval_idx, fcfg, cond, job.seed)
                 ts = time.perf_counter()
                 scores = scorer(Xte, Mte)
                 if mtype not in NEURAL:
                     infer_ms = (time.perf_counter() - ts) * 1000 / len(te)
                 met = classification_metrics(y[te], scores, self.n_classes)
-                cm_file = self._save_outputs(job, cond, met, scores, te)
+                cm_file = self._save_outputs(job, cond, met, scores, y[te], eval_raw, eval_idx)
                 status = "ok"
             rows.append({
                 "experiment": self.name, "variant": job.variant, "fold": sp.fold, "seed": job.seed,
@@ -776,7 +959,8 @@ class ExperimentRunner:
                 "n_params": n_params,
                 "train_time_s": round(float(info.get("train_time_s", 0.0)), 2),
                 "infer_ms_per_seq": round(float(infer_ms), 4), "feat_ms_per_seq": round(feat_ms, 4),
-                "feature_hash": fcfg.hash(), "train_key": train_key, "checkpoint_reused": int(reused),
+                "feature_hash": fcfg.hash(), "train_key": train_key, "init_key": init_key,
+                "checkpoint_reused": int(reused),
                 "code_fingerprint": self.code_fp, "data_fingerprint": self.raw.fingerprint, "git_commit": self.git, "timestamp": datetime.now().isoformat(timespec="seconds"),
                 "confusion_file": cm_file,
             })
@@ -784,14 +968,11 @@ class ExperimentRunner:
 
     def _train_key_payload(self, job: Job, fcfg: FeatureConfig, tr: np.ndarray, va: np.ndarray) -> dict:
         v = job.cfg
-        def files(idx: np.ndarray) -> str:  # path + size + mtime of every file: re-extracted data -> new key
-            sub = self.raw.df.iloc[idx]
-            cols = [c for c in ("path", "file_size", "file_mtime_ns") if c in sub.columns]
-            return config_hash(sorted(map(tuple, sub[cols].astype(str).to_numpy().tolist())))
-
+        plan = self.pretrain_plan(job, fcfg)
+        init = {"key": plan["key"], "standardizer": plan["standardizer"]} if plan else None
         return {"v": TRAIN_VERSION, "task": v["data"]["task"],
                 "train_cameras": sorted(int(c) for c in v["data"]["train_cameras"]),
-                "train_files": files(tr), "val_files": files(va),
+                "train_files": _files_fp(self.raw.df, tr), "val_files": _files_fp(self.raw.df, va), "init": init,
                 "features": fcfg.to_dict(), "feature_hash": fcfg.hash(), "features_version": FEATURES_VERSION,
                 "code": self.code_fp, "augment": v["augment"], "model": model_spec(v["model"]),
                 "train": v["train"], "seed": job.seed, "n_classes": self.n_classes}
@@ -799,7 +980,24 @@ class ExperimentRunner:
     def _train_key(self, job: Job, fcfg: FeatureConfig, tr: np.ndarray, va: np.ndarray) -> str:
         return config_hash(self._train_key_payload(job, fcfg, tr, va))
 
-    def _fit_neural(self, job, fcfg, layout, std, X, M, y, tr, va):
+    def checkpoint_plan(self, job: Job) -> str:
+        """What a job will do: 'reuse' (its checkpoint exists), 'train', or 'fit' (baselines); E7 jobs also say
+        whether the pretrained checkpoint exists. Cheap: no features or training needed."""
+        if job.cfg["model"]["type"] not in NEURAL:
+            return "fit"
+        fcfg = FeatureConfig.from_dict(job.cfg["features"])
+        tr, va = self._train_indices(job)
+        try:
+            plan = self.pretrain_plan(job, fcfg)
+        except (FileNotFoundError, ValueError) as e:
+            return f"train (pretraining data unavailable: {type(e).__name__})"
+        key = self._train_key(job, fcfg, tr, va)
+        what = "reuse" if (self.ckpt_root / f"{job.cfg['model']['type']}_{key}.pt").exists() else "train"
+        if plan:
+            what += " + pretrained " + ("reuse" if plan["path"].exists() else "train")
+        return what
+
+    def _fit_neural(self, job, fcfg, layout, std, X, M, y, tr, va, init_state=None):
         v = job.cfg
         acfg = AugmentConfig.from_dict(v["augment"])
         if acfg.enabled:
@@ -812,7 +1010,7 @@ class ExperimentRunner:
         Zva = std.transform(X[va]) if len(va) else None
         model, info = train_neural(Xb, Mb, y[tr], Zva, M[va] if len(va) else None, y[va] if len(va) else None,
                                    model_spec(v["model"]), v["train"], self.n_classes, job.seed,
-                                   transform=std.transform)
+                                   transform=std.transform, init_state=init_state)
         return model, info
 
     def _fit_logreg(self, v, std, X, M, y, tr, va, seed):
@@ -839,23 +1037,24 @@ class ExperimentRunner:
         knn.fit(std.transform(X[tr])[..., ch], y[tr])
         return (lambda Xq, Mq: knn.scores(std.transform(Xq)[..., ch], self.n_classes)), 0
 
-    def _test_features(self, te: np.ndarray, fcfg: FeatureConfig, cond: Condition, seed: int
+    def _test_features(self, raw: RawDataset, te: np.ndarray, fcfg: FeatureConfig, cond: Condition, seed: int
                        ) -> tuple[np.ndarray, np.ndarray, float]:
-        """Clean features from the cache, or degraded raw sequences -> features (deterministic per seed/file)."""
+        """Features of raw.sequences[te], degraded first if the condition says so (deterministic per seed/file)."""
         D = feature_layout(fcfg).dim
         Xte = np.zeros((len(te), fcfg.T, D), np.float32)
         Mte = np.zeros((len(te), fcfg.T), bool)
         t0 = time.perf_counter()
         for r, i in enumerate(te):
-            seq = self.raw.sequences[int(i)]
+            seq = raw.sequences[int(i)]
             if cond.degraded:
-                rng = np.random.default_rng([seed, _crc(str(self.raw.df["path"].iat[int(i)])), _crc(cond.name)])
+                rng = np.random.default_rng([seed, _crc(str(raw.df["path"].iat[int(i)])), _crc(cond.name)])
                 seq = degrade(seq, rng, cond.fps, cond.hand_dropout, cond.jitter)
             Xte[r], Mte[r] = compute_features(seq, fcfg)
         feat_ms = (time.perf_counter() - t0) * 1000 / len(te)
         return Xte, Mte, feat_ms
 
-    def _save_outputs(self, job: Job, cond: Condition, met: dict, scores: np.ndarray, te: np.ndarray) -> str:
+    def _save_outputs(self, job: Job, cond: Condition, met: dict, scores: np.ndarray, y_true: np.ndarray,
+                      raw: RawDataset, te: np.ndarray) -> str:
         stem = f"{job.variant}__{job.split.fold}__s{job.seed}__{cond.name}"
         rel = ""
         if self.out.get("save_confusion", True):
@@ -869,9 +1068,9 @@ class ExperimentRunner:
         if self.out.get("save_predictions", True):
             self.raw_root.mkdir(parents=True, exist_ok=True)
             np.savez_compressed(self.raw_root / f"{stem}.npz", scores=scores.astype(np.float32),
-                                y_true=self.raw.labels[te], y_pred=met["y_pred"],
-                                path=np.array(self.raw.df["path"].iloc[te].tolist()),
-                                signer=self.raw.df["signer"].to_numpy()[te])
+                                y_true=y_true, y_pred=met["y_pred"],
+                                path=np.array(raw.df["path"].iloc[te].tolist()),
+                                signer=raw.df["signer"].to_numpy()[te])
         return rel
 
 
