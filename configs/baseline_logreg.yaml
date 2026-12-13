@@ -1,6 +1,6 @@
 # Sprint 2.3 baseline (a): logistic regression on summary statistics (mean/std/min/max of every feature channel).
-# LOSO on LSU-DS isolated signs (T2), camera 0. C is chosen on the validation signer. Deterministic -> one seed.
+# LOSO on LSU-DS isolated signs (T2), camera 0, 3 seeds like the neural models: the seed changes the validation
+# signer (8 training signers, as for every model), on which C is chosen.
 experiment: baseline_logreg
-seeds: [0]
 model: {type: logreg}
 augment: {enabled: false}

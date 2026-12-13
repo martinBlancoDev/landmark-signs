@@ -69,5 +69,11 @@ def test_metrics_agree_with_sklearn():
     pred = scores.argmax(1)
     assert np.isclose(m["top1"], (pred == y).mean())
     assert np.isclose(m["top5"], top_k_accuracy_score(y, scores, k=5, labels=np.arange(8)))
-    assert np.isclose(m["macro_f1"], f1_score(y, pred, average="macro", zero_division=0))
+    assert np.isclose(m["macro_f1"], f1_score(y, pred, labels=np.unique(y), average="macro", zero_division=0))
+    # class 7 is predicted but never true: it gets no F1 term of its own
+    pred_extra = pred.copy()
+    pred_extra[:20] = 7
+    m2 = classification_metrics(y, np.eye(8)[pred_extra], n_classes=8)
+    assert np.isclose(m2["macro_f1"], f1_score(y, pred_extra, labels=np.unique(y), average="macro", zero_division=0))
+    assert not np.isclose(m2["macro_f1"], f1_score(y, pred_extra, average="macro", zero_division=0))
     np.testing.assert_array_equal(m["confusion"], confusion_matrix(y, pred, labels=np.arange(8)))

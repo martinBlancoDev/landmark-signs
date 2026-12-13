@@ -52,6 +52,21 @@ def test_raw_cache_roundtrip_and_feature_cache(synth_root, tmp_path):
     np.testing.assert_allclose(X[5], compute_features(direct, cfg)[0], atol=1e-6)
 
 
+def test_touching_a_file_invalidates_the_raw_cache(tmp_path, synth_root):
+    import os
+    import shutil
+
+    root = tmp_path / "copy"
+    shutil.copytree(synth_root, root)
+    raw1 = load_raw_dataset(root, "T2", cameras=[0], cache_root=tmp_path / "c")
+    assert {"file_size", "file_mtime_ns"} <= set(raw1.df.columns)
+    assert load_raw_dataset(root, "T2", cameras=[0], cache_root=tmp_path / "c").key == raw1.key
+    f = root / raw1.df["path"].iloc[0]
+    st = f.stat()
+    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))  # "re-extracted"
+    assert load_raw_dataset(root, "T2", cameras=[0], cache_root=tmp_path / "c").key != raw1.key
+
+
 def test_missing_file_is_an_error(tmp_path, synth_root):
     import shutil
 

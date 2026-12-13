@@ -1,8 +1,9 @@
 """Read `index.csv` + contract `.npz` files, filter them, and cache raw arrays and feature tensors.
 
 Two caches under get_path("cache_root") (C:/data/cache, outside the repo):
-- raw/   one .npz per (root, index.csv content, task, cameras, signers): all sequences concatenated (face reduced to
-         features.FACE_SUBSET_IDX), so a LOSO run does not re-open thousands of files;
+- raw/   one .npz per (root, index.csv content, task, cameras, signers, size + mtime of every listed .npz): all
+         sequences concatenated (face reduced to features.FACE_SUBSET_IDX), so a LOSO run does not re-open
+         thousands of files, and re-extracted files invalidate the cache;
 - features/  one .npz per (raw cache key, FeatureConfig hash): clean feature tensors X [N, T, D], M [N, T].
 Cache files hold plain arrays only (np.load with allow_pickle=False); nothing from C:/data is ever executed.
 """
@@ -27,7 +28,7 @@ from landmark_signs.paths import REPO_ROOT, get_path
 
 log = logging.getLogger(__name__)
 
-RAW_CACHE_VERSION = 1
+RAW_CACHE_VERSION = 2
 REQUIRED_COLUMNS = ("path", "task", "signer", "label_idx", "repetition", "camera")
 _PARTS = ("pose", "left", "right", "face")
 
@@ -122,7 +123,7 @@ class RawDataset:
     root: Path
     df: pd.DataFrame            # one row per sequence (filtered index, reset 0..N-1)
     sequences: list[dict]       # contract dicts aligned with df
-    key: str                    # cache key (changes with the index contents and the filter)
+    key: str                    # cache key (index contents, filter, and size/mtime of every listed file)
     fingerprint: str            # sha1 of index.csv
 
     def __len__(self) -> int:
@@ -141,11 +142,33 @@ class RawDataset:
         return self.df["label_idx"].to_numpy(np.int64)
 
 
-def _raw_key(root: Path, fingerprint: str, task: str, cameras, signers) -> str:
+def _raw_key(root: Path, fingerprint: str, task: str, cameras, signers, files_fp: str) -> str:
     payload = json.dumps({"v": RAW_CACHE_VERSION, "root": str(Path(root).resolve()), "index": fingerprint,
                           "task": task, "cameras": sorted(cameras) if cameras is not None else None,
-                          "signers": sorted(signers) if signers is not None else None}, sort_keys=True)
+                          "signers": sorted(signers) if signers is not None else None, "files": files_fp},
+                         sort_keys=True)
     return hashlib.sha1(payload.encode()).hexdigest()[:12]
+
+
+def add_file_stats(df: pd.DataFrame, root: Path) -> tuple[pd.DataFrame, str]:
+    """Add file_size / file_mtime_ns columns (raises if a listed file is missing) and return a fingerprint of
+    (path, size, mtime) of all files, so re-extracted .npz files invalidate every cache built on them."""
+    sizes, mtimes, missing = [], [], []
+    for p in df["path"]:
+        try:
+            st = (root / p).stat()
+        except FileNotFoundError:
+            missing.append(p)
+            continue
+        sizes.append(st.st_size)
+        mtimes.append(st.st_mtime_ns)
+    if missing:
+        raise FileNotFoundError(f"{len(missing)} files listed in index.csv are missing, e.g. {missing[:3]}")
+    df = df.assign(file_size=sizes, file_mtime_ns=mtimes)
+    h = hashlib.sha1()
+    for row in zip(df["path"], sizes, mtimes):
+        h.update(("|".join(map(str, row)) + ";").encode())
+    return df, h.hexdigest()[:12]
 
 
 def _pack(seqs: Sequence[dict], df: pd.DataFrame) -> dict[str, np.ndarray]:
@@ -189,7 +212,11 @@ def load_raw_dataset(root: str | Path | None = None, task: str = "T2", cameras: 
     cameras = sorted(int(c) for c in cameras) if cameras is not None else None
     signers = sorted(int(s) for s in signers) if signers is not None else None
     fp = index_fingerprint(root)
-    key = _raw_key(root, fp, task, cameras, signers)
+    df = filter_index(load_index(root), task, cameras, signers)
+    if df.empty:
+        raise ValueError(f"no sequences for task={task} cameras={cameras} signers={signers} in {root}")
+    df, files_fp = add_file_stats(df, root)
+    key = _raw_key(root, fp, task, cameras, signers, files_fp)
     cache_dir = Path(cache_root) if cache_root else get_path("cache_root")
     cache_file = cache_dir / "raw" / f"raw_{task}_{key}.npz"
     if use_cache and cache_file.exists():
@@ -197,13 +224,6 @@ def load_raw_dataset(root: str | Path | None = None, task: str = "T2", cameras: 
             seqs, df = _unpack({k: z[k] for k in z.files})
         log.info("raw cache hit: %s (%d sequences)", cache_file, len(seqs))
         return RawDataset(root, df, seqs, key, fp)
-
-    df = filter_index(load_index(root), task, cameras, signers)
-    if df.empty:
-        raise ValueError(f"no sequences for task={task} cameras={cameras} signers={signers} in {root}")
-    missing = [p for p in df["path"] if not (root / p).exists()]
-    if missing:
-        raise FileNotFoundError(f"{len(missing)} files listed in index.csv are missing, e.g. {missing[:3]}")
     t0 = time.time()
     seqs = []
     for i, p in enumerate(df["path"]):

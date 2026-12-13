@@ -1,9 +1,15 @@
 # E2 learning curve: k = 1,2,3,5,7,9 training signers x repetitions {1, all}.
 # CPU budget: 5 held-out test signers (drawn with split_seed) x 2 random draws per k, one training seed.
-# Within a draw the training subsets are nested (k=1 is contained in k=2, ...). No early stopping (for k=9 no
-# signer is left for validation): every run gets the same budget of optimizer steps (cosine schedule to the end);
-# the validation signer, when one is left, is only reported (val_top1).
-# Model: set model.type to the E1 winner before running.
+# Within a draw the training subsets are nested (k=1 is contained in k=2, ...).
+#
+# Held constant across k (for the paper): model and its hyperparameters; exactly 600 optimizer steps of exactly
+# 32 samples each (batches are drawn from a stream of random permutations, so a set smaller than 32 repeats
+# samples within a batch); learning-rate schedule (50 warmup steps, then cosine decay to 1% over the 600 steps);
+# 30 augmented copies per training sequence (same augmentation settings); label smoothing; no early stopping (for
+# k=9 no signer is left for validation) -> the model after the last step is evaluated; the test signer's data.
+# What changes with k and reps: the number of distinct training sequences (k x 23 signs x reps) and therefore
+# the number of passes over them (epochs = 600 x 32 / n_train). The validation signer, when one is left, is only
+# reported (val_top1). Model: set model.type to the E1 winner before running.
 experiment: e2_learning_curve
 seeds: [0]
 protocol:
@@ -14,8 +20,12 @@ protocol:
   n_test_signers: 5
   split_seed: 0
 model: {type: gru}
+augment:
+  bank_size: 30
+  bank_min_samples: 0
 train:
   steps_budget: 600
+  warmup_steps: 50
   early_stopping: {enabled: false}
 variants:
   - {name: reps_all, data: {reps: all}}

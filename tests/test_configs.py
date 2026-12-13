@@ -5,15 +5,23 @@ from landmark_signs.augment import AugmentConfig
 from landmark_signs.features import FeatureConfig
 from landmark_signs.models import build_model, model_spec
 from landmark_signs.paths import REPO_ROOT
-from landmark_signs.train import build_jobs, expand_conditions, load_config, variant_configs
+from landmark_signs.train import (
+    Condition,
+    build_jobs,
+    expand_conditions,
+    load_config,
+    row_config_hash,
+    set_by_path,
+    variant_configs,
+)
 
 CONFIGS = sorted(p for p in (REPO_ROOT / "configs").glob("*.yaml")
                  if p.name not in ("paths.yaml", "base.yaml") and not p.name.startswith("labels_"))
 SIGNERS = list(range(1, 11))
 # (variants, jobs, conditions per job)
 EXPECTED = {
-    "baseline_logreg": (1, 10, 1), "baseline_dtw": (1, 10, 1),
-    "e1_gru": (1, 30, 1), "e1_transformer": (1, 30, 1),
+    "baseline_logreg": (1, 30, 1), "baseline_dtw": (1, 30, 1),
+    "e1_gru": (1, 30, 1), "e1_transformer": (1, 30, 1), "e1_sensitivity_clean": (2, 60, 1),
     "e2_learning_curve": (2, 2 * 6 * 5 * 2, 1),
     "e3_robustness": (2, 60, 27), "e4_viewpoint": (2, 60, 3), "e5_ablations": (7, 210, 1),
     "e6_alphabet": (2, 60, 1),
@@ -51,6 +59,22 @@ def test_e1_and_downstream_share_training_setup():
             assert v[k] == e1[k], (name, k)
         assert model_spec(v["model"]) == model_spec(e1["model"])
         assert v["data"]["train_cameras"] == e1["data"]["train_cameras"]
+
+
+def test_row_config_hash_tracks_results_not_bookkeeping():
+    cfg = load_config(REPO_ROOT / "configs" / "e1_gru.yaml")
+    v = dict(variant_configs(cfg))["default"]
+    h = row_config_hash(v, Condition())
+    for key, val, changes in [("train.epochs", 2, True), ("model.type", "transformer", True),
+                              ("features.use_face", True, True), ("data.exclude", [{"signer": 9}], True),
+                              ("output.results_dir", "x", False), ("threads", 3, False), ("seeds", [0], False),
+                              ("data.root", "C:/elsewhere", False), ("protocol.test_signers", [1], False),
+                              ("model.transformer.d", 64, False)]:
+        w = load_config(REPO_ROOT / "configs" / "e1_gru.yaml")
+        set_by_path(w, key, val)
+        wv = dict(variant_configs(w))["default"]
+        assert (row_config_hash(wv, Condition()) != h) == changes, key
+    assert row_config_hash(v, Condition(name="clean", fps=10)) != h
 
 
 def test_overrides():

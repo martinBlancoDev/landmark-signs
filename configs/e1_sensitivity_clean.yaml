@@ -1,0 +1,10 @@
+# E1 sensitivity to label noise. The main E1 results use the data as provided (comparable with the published
+# LSU-DS baseline). Here the known noisy rows are dropped everywhere (train, validation and test): signer 9 signed
+# sign_12 ("sucio") as a different sign ("olor"), see docs/lsu_paper_facts.md. In fold S09 that sign is then absent
+# from the test set; macro-F1 is computed over the classes present in each fold (src/metrics.py).
+experiment: e1_sensitivity_clean
+data:
+  exclude: [{signer: 9, label_idx: 11}]
+variants:
+  - {name: gru_clean, model: {type: gru}}
+  - {name: transformer_clean, model: {type: transformer}}

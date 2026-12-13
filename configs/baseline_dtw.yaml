@@ -1,8 +1,8 @@
 # Sprint 2.3 baseline (b): 1-nearest-neighbour with DTW (Sakoe-Chiba band = 10% of T) on the hand position features
-# (wrist-centred hand shape + wrist position, standardized). LOSO, T2, camera 0. Deterministic -> one seed.
-# If it is too slow: --set model.dtw.max_train_per_class=10 --set model.dtw.max_test=40
+# (wrist-centred hand shape + wrist position, standardized). LOSO, T2, camera 0, 3 seeds like the neural models
+# (the seed changes the held-out validation signer, so the 8-signer gallery changes too).
+# If it is too slow: --set model.dtw.max_train_per_class=10 --set model.dtw.max_test=40 (writes a scratch file)
 experiment: baseline_dtw
-seeds: [0]
 model:
   type: dtw_knn
   dtw: {channels: hands, band: 0.1, k: 1, max_train_per_class: null, max_test: null}

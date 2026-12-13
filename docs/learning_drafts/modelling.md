@@ -173,7 +173,10 @@ sequences that we deliberately damaged in webcam-like ways (lower frame rate by 
   a short list of candidates.
 - **Macro-F1**: compute F1 = 2·precision·recall / (precision + recall) for every class, then average with equal
   weight per class. A class the model always misses drags it down even if that class is rare, so it is fairer than
-  accuracy for imbalanced test sets.
+  accuracy for imbalanced test sets. Our convention: it is computed *per fold* over the classes that occur in that
+  fold's test set (`labels = np.unique(y_true)`), then averaged over folds. Predicting a sign that does not occur
+  in the fold still counts as an error (the true sign loses recall), but the absent sign gets no F1 term of its own;
+  this matters when signs are excluded for one signer (label-noise sensitivity run).
 - **Confusion matrix**: a C×C table; row = true sign, column = predicted sign; the diagonal holds the correct
   predictions. Off-diagonal peaks show which signs are confused (often signs with the same handshape and a similar
   movement), which guides error analysis.

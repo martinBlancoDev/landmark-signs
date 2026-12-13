@@ -4,10 +4,18 @@
 
 A config (merged on top of configs/base.yaml) defines a list of *variants* (training setups); each variant is run
 for every seed and every split of its protocol (a *job*), and every job is evaluated under one or more test
-*conditions*. One row per (experiment, variant, fold, seed, condition) is appended to results/<experiment>.csv;
-rows that already exist are skipped (resumable). Neural models are checkpointed under get_path("checkpoints_root")
-by a hash of everything that defines the training run, so an experiment that needs a model that another
-experiment already trained (E3/E4/E5 reuse E1 models) loads it instead of retraining.
+*conditions*. One row per (experiment, variant, fold, seed, condition, config_hash) is appended to
+results/<experiment>.csv; rows whose key already exists are skipped (resumable). `config_hash` hashes everything in
+the resolved config that can change a result (data filter, features, augmentation, model, training, protocol
+seeds, the test condition), but not output paths, thread count, the list of seeds/folds or other variants; so a
+changed setting is re-run instead of being silently skipped. Only rows with status == "ok" carry metrics.
+A lock file next to the CSV stops two processes from running the same experiment at once.
+
+Neural models are checkpointed under get_path("checkpoints_root") by a hash of everything that defines the
+training run (training files incl. size/mtime, feature config + FEATURES_VERSION, augmentation, model, training
+settings, seed and a fingerprint of the code of features/augment/models/train), so an experiment that needs a model
+another experiment already trained (E3/E4/E5 reuse E1 models) loads it instead of retraining, and never loads one
+trained on different features or code.
 """
 from __future__ import annotations
 
@@ -36,7 +44,14 @@ from torch import nn
 from landmark_signs.augment import AugmentConfig, augment_sequence, degrade
 from landmark_signs.baselines import DTWKNN, LogRegBaseline
 from landmark_signs.data import RawDataset, feature_tensor, label_names, load_raw_dataset, n_classes_for
-from landmark_signs.features import FeatureConfig, FeatureLayout, Standardizer, compute_features, feature_layout
+from landmark_signs.features import (
+    FEATURES_VERSION,
+    FeatureConfig,
+    FeatureLayout,
+    Standardizer,
+    compute_features,
+    feature_layout,
+)
 from landmark_signs.metrics import classification_metrics
 from landmark_signs.models import build_model, count_params, model_spec
 from landmark_signs.paths import REPO_ROOT, get_path
@@ -46,14 +61,18 @@ TRAIN_VERSION = 1
 log = logging.getLogger("landmark_signs")
 
 RESULT_COLUMNS = [
-    "experiment", "variant", "fold", "seed", "condition", "model", "task", "protocol", "train_cameras",
-    "test_cameras", "test_signer", "val_signer", "train_signers", "k", "draw", "reps", "n_train", "n_val", "n_test",
-    "n_classes", "top1", "top5", "macro_f1", "val_top1", "best_epoch", "epochs_run", "n_params", "train_time_s",
-    "infer_ms_per_seq", "feat_ms_per_seq", "feature_hash", "train_key", "checkpoint_reused", "git_commit",
-    "timestamp", "confusion_file",
+    "experiment", "variant", "fold", "seed", "condition", "config_hash", "status", "model", "task", "protocol",
+    "train_cameras", "test_cameras", "test_signer", "val_signer", "train_signers", "k", "draw", "reps", "n_train",
+    "n_val", "n_test", "n_classes", "top1", "top5", "macro_f1", "val_top1", "best_epoch", "epochs_run", "steps_run",
+    "n_params", "train_time_s", "infer_ms_per_seq", "feat_ms_per_seq", "feature_hash", "train_key",
+    "checkpoint_reused", "code_fingerprint", "data_fingerprint", "git_commit", "timestamp", "confusion_file",
 ]
-KEY_COLUMNS = ("experiment", "variant", "fold", "seed", "condition")
+KEY_COLUMNS = ("experiment", "variant", "fold", "seed", "condition", "config_hash")
 NEURAL = ("gru", "transformer")
+# Top-level config sections that cannot change a result row (paths, threads, which seeds/folds/variants exist).
+_NON_RESULT_KEYS = ("experiment", "variants", "seeds", "threads", "output", "eval")
+_NON_RESULT_PROTOCOL = ("test_signers", "n_test_signers", "ks", "n_draws")
+_CODE_FILES = ("features.py", "augment.py", "models.py", "train.py")
 
 
 # ======================================================================================================== config ==
@@ -93,6 +112,16 @@ def load_config(path: str | Path, overrides: Iterable[str] = ()) -> dict:
 
 def config_hash(obj: Any, n: int = 16) -> str:
     return hashlib.sha1(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()[:n]
+
+
+def code_fingerprint() -> str:
+    """sha1 of the source of features.py, augment.py, models.py and train.py (line endings normalized)."""
+    h = hashlib.sha1()
+    here = Path(__file__).resolve().parent
+    for name in _CODE_FILES:
+        h.update(name.encode())
+        h.update((here / name).read_bytes().replace(bytes([13, 10]), bytes([10])))  # CRLF -> LF
+    return h.hexdigest()[:12]
 
 
 # ========================================================================================================= jobs ==
@@ -171,6 +200,30 @@ def build_jobs(cfg: Mapping[str, Any], signers: list[int]) -> list[Job]:
     return jobs
 
 
+def result_config(vcfg: Mapping[str, Any], cond: Condition) -> dict:
+    """The part of a resolved variant config that can change one result row (input of `config_hash` column)."""
+    c = {k: copy.deepcopy(v) for k, v in vcfg.items() if k not in _NON_RESULT_KEYS}
+    c["model"] = model_spec(vcfg["model"])               # only the active model type's parameters
+    c.get("data", {}).pop("root", None)                   # location, not content
+    for k in _NON_RESULT_PROTOCOL:
+        c.get("protocol", {}).pop(k, None)
+    c["condition"] = {k: getattr(cond, k) for k in ("name", "camera", "fps", "hand_dropout", "jitter")}
+    return c
+
+
+def row_config_hash(vcfg: Mapping[str, Any], cond: Condition) -> str:
+    return config_hash(result_config(vcfg, cond), 12)
+
+
+def expected_config_hashes(cfg: Mapping[str, Any]) -> dict[tuple[str, str], str]:
+    """{(variant, condition): config_hash} of the current config (used by aggregate.py to drop stale rows)."""
+    out = {}
+    for vname, vcfg in variant_configs(cfg):
+        for cond in expand_conditions(vcfg.get("eval") or {}):
+            out[(vname, cond.name)] = row_config_hash(vcfg, cond)
+    return out
+
+
 # ============================================================================================ training utilities ==
 def set_seed(seed: int) -> None:
     random.seed(seed)
@@ -185,15 +238,16 @@ def _crc(s: str) -> int:
 class AugBank:
     """Augmented feature copies per sequence, computed lazily, deterministic per (seed, file, copy), shared by all
     folds of one seed. Copy b of sequence i uses rng = default_rng([seed, crc32(path_i), b]). Stored as float16
-    (halves memory for the many copies of tiny learning-curve training sets), returned as float32."""
+    (halves memory for the many copies of tiny learning-curve training sets)."""
 
     def __init__(self, raw: RawDataset, fcfg: FeatureConfig, acfg: AugmentConfig, seed: int):
         self.raw, self.fcfg, self.acfg, self.seed = raw, fcfg, acfg, seed
         self.store: dict[int, list[tuple[np.ndarray, np.ndarray]]] = {}
 
     def get(self, idx: np.ndarray, copies: int) -> tuple[np.ndarray, np.ndarray]:
+        """X [len(idx), copies, T, D] float16 (standardized per batch), M [len(idx), copies, T] bool."""
         D = feature_layout(self.fcfg).dim
-        X = np.zeros((len(idx), copies, self.fcfg.T, D), np.float32)
+        X = np.zeros((len(idx), copies, self.fcfg.T, D), np.float16)
         M = np.zeros((len(idx), copies, self.fcfg.T), bool)
         for r, i in enumerate(idx):
             i = int(i)
@@ -252,23 +306,31 @@ def measure_inference_ms(model: nn.Module, T: int, D: int, n: int = 50, warmup: 
     return float(np.median(times))
 
 
-def train_neural(Ztr: np.ndarray, Mtr: np.ndarray, ytr: np.ndarray, Zva: np.ndarray | None, Mva: np.ndarray | None,
+def train_neural(Xtr: np.ndarray, Mtr: np.ndarray, ytr: np.ndarray, Zva: np.ndarray | None, Mva: np.ndarray | None,
                  yva: np.ndarray | None, model_cfg: Mapping[str, Any], train_cfg: Mapping[str, Any], n_classes: int,
-                 seed: int) -> tuple[nn.Module, dict]:
-    """Train on standardized features. Ztr [n, B, T, D] holds B (augmented) copies per sample; each epoch draws one
-    copy per sample. AdamW + linear warmup + cosine decay (per step), label smoothing, gradient clipping, early
-    stopping on the validation signer (best weights restored)."""
+                 seed: int, transform=None) -> tuple[nn.Module, dict]:
+    """Train a neural model.
+
+    Xtr [n, B, T, D] holds B (augmented) copies per training sample (float16 or float32); `transform` (the
+    standardizer) is applied per batch; Zva is already standardized. Batches always have `batch_size` samples,
+    drawn from a stream of random permutations (one random copy per draw), so the batch size does not depend on n.
+    Schedule: AdamW, linear warmup (`warmup_steps`, or `warmup_epochs` x steps per epoch), cosine decay over the
+    total number of steps = `steps_budget` exactly when set, else epochs x ceil(n / batch_size). Validation and early
+    stopping run once per epoch (every ceil(n / batch_size) steps); the best weights are restored.
+    """
     set_seed(seed)
-    n, B, T, D = Ztr.shape
+    n, B, T, D = Xtr.shape
     model = build_model(model_cfg, D, n_classes, T)
     opt = torch.optim.AdamW(_param_groups(model, float(train_cfg["weight_decay"])), lr=float(train_cfg["lr"]))
     bs = int(train_cfg["batch_size"])
-    spe = math.ceil(n / bs)
-    epochs = int(train_cfg["epochs"])
-    if train_cfg.get("steps_budget"):
-        epochs = max(1, math.ceil(int(train_cfg["steps_budget"]) / spe))
-    total = epochs * spe
-    warm = min(int(round(float(train_cfg.get("warmup_epochs", 0)) * spe)), total // 4)
+    spe = max(1, math.ceil(n / bs))
+    budget = train_cfg.get("steps_budget")
+    total = int(budget) if budget else int(train_cfg["epochs"]) * spe
+    if train_cfg.get("warmup_steps") is not None:
+        warm = int(train_cfg["warmup_steps"])
+    else:
+        warm = int(round(float(train_cfg.get("warmup_epochs", 0)) * spe))
+    warm = min(warm, total // 4)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, cosine_lambda(total, warm, float(train_cfg.get("min_lr_ratio", 0.01))))
     loss_fn = nn.CrossEntropyLoss(label_smoothing=float(train_cfg.get("label_smoothing", 0.0)))
     es = train_cfg.get("early_stopping") or {}
@@ -278,9 +340,10 @@ def train_neural(Ztr: np.ndarray, Mtr: np.ndarray, ytr: np.ndarray, Zva: np.ndar
     clip = float(train_cfg.get("grad_clip", 0) or 0)
     rng = np.random.default_rng([seed, 909])
     ytr_t = torch.from_numpy(ytr.astype(np.int64))
-    Zva_t = torch.from_numpy(Zva) if Zva is not None and len(Zva) else None
+    Zva_t = torch.from_numpy(np.asarray(Zva, np.float32)) if Zva is not None and len(Zva) else None
     Mva_t = torch.from_numpy(Mva) if Zva_t is not None else None
     yva_t = torch.from_numpy(yva.astype(np.int64)) if Zva_t is not None else None
+    tf = transform or (lambda a: np.asarray(a, np.float32))
 
     def evaluate_val() -> tuple[float, float]:
         model.eval()
@@ -288,48 +351,59 @@ def train_neural(Ztr: np.ndarray, Mtr: np.ndarray, ytr: np.ndarray, Zva: np.ndar
             logits = model(Zva_t, Mva_t)
             return float((logits.argmax(1) == yva_t).float().mean()), float(nn.functional.cross_entropy(logits, yva_t))
 
-    best_score, best_state, best_epoch, bad = None, None, -1, 0
+    buf_i, buf_c = np.zeros(0, np.int64), np.zeros(0, np.int64)
+
+    def next_batch() -> tuple[np.ndarray, np.ndarray]:
+        nonlocal buf_i, buf_c
+        while len(buf_i) < bs:
+            buf_i = np.concatenate([buf_i, rng.permutation(n)])
+            buf_c = np.concatenate([buf_c, rng.integers(B, size=n)])
+        out = buf_i[:bs], buf_c[:bs]
+        buf_i, buf_c = buf_i[bs:], buf_c[bs:]
+        return out
+
+    best_score, best_state, best_step, bad = None, None, 0, 0
     t0 = time.time()
-    history = []
-    epoch = 0
-    for epoch in range(1, epochs + 1):
-        model.train()
-        perm = rng.permutation(n)
-        copies = rng.integers(B, size=n)
-        tot_loss = 0.0
-        for a in range(0, n, bs):
-            idx = perm[a:a + bs]
-            xb = torch.from_numpy(Ztr[idx, copies[idx]])
-            mb = torch.from_numpy(Mtr[idx, copies[idx]])
-            loss = loss_fn(model(xb, mb), ytr_t[idx])
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            if clip > 0:
-                nn.utils.clip_grad_norm_(model.parameters(), clip)
-            opt.step()
-            sched.step()
-            tot_loss += loss.item() * len(idx)
-        rec = {"epoch": epoch, "train_loss": tot_loss / n}
+    run_loss, run_n, step = 0.0, 0, 0
+    model.train()
+    for step in range(1, total + 1):
+        idx, cp = next_batch()
+        xb = torch.from_numpy(tf(Xtr[idx, cp]))
+        mb = torch.from_numpy(np.ascontiguousarray(Mtr[idx, cp]))
+        loss = loss_fn(model(xb, mb), ytr_t[idx])
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        if clip > 0:
+            nn.utils.clip_grad_norm_(model.parameters(), clip)
+        opt.step()
+        sched.step()
+        run_loss += loss.item() * len(idx)
+        run_n += len(idx)
+        if step % spe and step != total:
+            continue
+        epoch = math.ceil(step / spe)                       # end of an epoch (or of the step budget)
+        rec = {"train_loss": run_loss / max(run_n, 1)}
+        run_loss, run_n = 0.0, 0
         if use_es:
             acc, vloss = evaluate_val()
             rec.update(val_top1=acc, val_loss=vloss)
             score = (acc, -vloss) if monitor == "val_top1" else (-vloss, acc)
             if best_score is None or score > best_score:
-                best_score, best_epoch, bad = score, epoch, 0
+                best_score, best_step, bad = score, step, 0
                 best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
             else:
                 bad += 1
-        history.append(rec)
+            model.train()
         if epoch % 10 == 0 or epoch == 1:
-            log.debug("  epoch %d %s", epoch, {k: round(v, 4) for k, v in rec.items() if k != "epoch"})
+            log.debug("  epoch %d (step %d) %s", epoch, step, {k: round(v, 4) for k, v in rec.items()})
         if use_es and bad >= patience:
             break
     if best_state is not None:
         model.load_state_dict(best_state)
     else:
-        best_epoch = epoch
-    info = {"best_epoch": best_epoch, "epochs_run": epoch, "train_time_s": time.time() - t0,
-            "val_top1": float("nan")}
+        best_step = step
+    info = {"best_epoch": round(best_step / spe, 2), "epochs_run": round(step / spe, 2), "steps_run": step,
+            "train_time_s": time.time() - t0, "val_top1": float("nan")}
     if Zva_t is not None:
         info["val_top1"] = evaluate_val()[0]
     return model, info
@@ -392,21 +466,71 @@ def _results_raw_root(out_cfg: Mapping[str, Any]) -> Path:
         return get_path("cache_root").parent / "results_raw"
 
 
+class ResultsLock:
+    """Exclusive OS-level lock on <results csv>.lock (released automatically if the process dies)."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.fh = None
+
+    def __enter__(self) -> "ResultsLock":
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(self.path, "a+")
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            fh.close()
+            raise RuntimeError(f"another process is already running this experiment (lock held on {self.path}); "
+                               "wait for it to finish or stop it first") from None
+        self.fh = fh
+        return self
+
+    def __exit__(self, *exc) -> None:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                self.fh.seek(0)
+                msvcrt.locking(self.fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(self.fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            self.fh.close()
+            try:
+                self.path.unlink()
+            except OSError:
+                pass
+
+
 class ExperimentRunner:
     def __init__(self, cfg: Mapping[str, Any]):
         self.cfg = dict(cfg)
         self.name = str(cfg["experiment"])
         out = cfg.get("output") or {}
         self.out = out
-        self.results_csv = _repo_path(out.get("results_dir", "results")) / f"{self.name}.csv"
-        self.confusion_dir = _repo_path(out.get("confusion_dir", "results/confusion")) / self.name
-        self.log_file = _repo_path(out.get("logs_dir", "logs")) / f"{self.name}.log"
+        # run_name = file stem of every output; the CLI sets "<experiment>__<hash>" for --set (scratch) runs
+        run = str(out.get("run_name") or self.name)
+        self.run_name = run
+        self.results_csv = _repo_path(out.get("results_dir", "results")) / f"{run}.csv"
+        self.confusion_dir = _repo_path(out.get("confusion_dir", "results/confusion")) / run
+        self.log_file = _repo_path(out.get("logs_dir", "logs")) / f"{run}.log"
         self.cache_root = Path(out["cache_root"]) if out.get("cache_root") else get_path("cache_root")
         self.ckpt_root = Path(out["checkpoints_root"]) if out.get("checkpoints_root") else get_path("checkpoints_root")
-        self.raw_root = _results_raw_root(out) / self.name
+        self.raw_root = _results_raw_root(out) / run
         self._feat_memo: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         self._bank: tuple[tuple, AugBank] | None = None
         self.git = git_commit()
+        self.code_fp = code_fingerprint()
 
     # ---------------------------------------------------------------------------------------------- logging/csv --
     def _setup_logging(self) -> list[logging.Handler]:
@@ -427,9 +551,16 @@ class ExperimentRunner:
         if not self.results_csv.exists():
             return set()
         df = pd.read_csv(self.results_csv, dtype=str, keep_default_na=False)
+        missing = [c for c in KEY_COLUMNS if c not in df.columns]
+        if missing:
+            raise RuntimeError(f"{self.results_csv} was written by an older harness (no {missing} columns); "
+                               "move it away before resuming")
         return {tuple(r) for r in df[list(KEY_COLUMNS)].itertuples(index=False, name=None)}
 
-    def _append_rows(self, rows: list[dict]) -> None:
+    def _append_rows(self, rows: list[dict]) -> list[dict]:
+        """Append rows whose key is not in the CSV yet (the CSV is re-read first); returns the rows written."""
+        done = self.done_keys()
+        rows = [r for r in rows if tuple(str(r[k]) for k in KEY_COLUMNS) not in done]
         self.results_csv.parent.mkdir(parents=True, exist_ok=True)
         new = not self.results_csv.exists()
         with open(self.results_csv, "a", newline="", encoding="utf-8") as f:
@@ -438,6 +569,7 @@ class ExperimentRunner:
                 w.writeheader()
             for r in rows:
                 w.writerow(r)
+        return rows
 
     # ------------------------------------------------------------------------------------------------- data --
     def _cameras_needed(self) -> list[int]:
@@ -467,7 +599,10 @@ class ExperimentRunner:
     def run(self, dry_run: bool = False, max_jobs: int | None = None) -> pd.DataFrame:
         handlers = self._setup_logging()
         try:
-            return self._run(dry_run, max_jobs)
+            if dry_run:
+                return self._run(dry_run, max_jobs)
+            with ResultsLock(self.results_csv.with_name(self.results_csv.name + ".lock")):
+                return self._run(dry_run, max_jobs)
         finally:
             for h in handlers:
                 log.removeHandler(h)
@@ -508,8 +643,7 @@ class ExperimentRunner:
         t_start = time.time()
         for n_done, (job, missing) in enumerate(todo, 1):
             t0 = time.time()
-            rows = self.run_job(job, missing)
-            self._append_rows(rows)
+            rows = self._append_rows(self.run_job(job, missing))
             all_rows.extend(rows)
             elapsed = time.time() - t_start
             eta = elapsed / n_done * (len(todo) - n_done)
@@ -521,7 +655,7 @@ class ExperimentRunner:
         return pd.DataFrame(all_rows, columns=RESULT_COLUMNS)
 
     def _key(self, job: Job, cond: Condition) -> tuple[str, ...]:
-        return (self.name, job.variant, job.split.fold, str(job.seed), cond.name)
+        return (self.name, job.variant, job.split.fold, str(job.seed), cond.name, row_config_hash(job.cfg, cond))
 
     # -------------------------------------------------------------------------------------------------- job --
     def _drop_excluded(self, v: Mapping[str, Any], idx: np.ndarray) -> np.ndarray:
@@ -605,6 +739,7 @@ class ExperimentRunner:
             info["train_time_s"] = time.time() - t0
 
         rows = []
+        nan = float("nan")
         for cond in conditions:
             te_cams = [cond.camera] if cond.camera is not None else [int(c) for c in v["data"]["train_cameras"]]
             te = self._drop_excluded(v, self.raw.select([sp.test_signer], te_cams))
@@ -612,19 +747,22 @@ class ExperimentRunner:
                 rng = np.random.default_rng([job.seed, sp.test_signer, 606])
                 k = min(len(te), int(v["model"]["dtw"]["max_test"]))
                 te = np.sort(rng.choice(te, size=k, replace=False))
-            if len(te) == 0:
+            if len(te) == 0:  # recorded (status no_test_data) so resume does not retry it and aggregation sees it
                 log.warning("no test sequences for %s %s %s", job.variant, sp.fold, cond.name)
-                continue
-            Xte, Mte, feat_ms = self._test_features(te, fcfg, cond, job.seed)
-            ts = time.perf_counter()
-            scores = scorer(Xte, Mte)
-            if mtype not in NEURAL:
-                infer_ms = (time.perf_counter() - ts) * 1000 / len(te)
-            met = classification_metrics(y[te], scores, self.n_classes)
-            cm_file = self._save_outputs(job, cond, met, scores, te)
+                status, met, feat_ms, cm_file = "no_test_data", {"top1": nan, "top5": nan, "macro_f1": nan}, nan, ""
+            else:
+                Xte, Mte, feat_ms = self._test_features(te, fcfg, cond, job.seed)
+                ts = time.perf_counter()
+                scores = scorer(Xte, Mte)
+                if mtype not in NEURAL:
+                    infer_ms = (time.perf_counter() - ts) * 1000 / len(te)
+                met = classification_metrics(y[te], scores, self.n_classes)
+                cm_file = self._save_outputs(job, cond, met, scores, te)
+                status = "ok"
             rows.append({
                 "experiment": self.name, "variant": job.variant, "fold": sp.fold, "seed": job.seed,
-                "condition": cond.name, "model": mtype, "task": v["data"]["task"],
+                "condition": cond.name, "config_hash": row_config_hash(v, cond), "status": status,
+                "model": mtype, "task": v["data"]["task"],
                 "protocol": v["protocol"].get("name", "loso"),
                 "train_cameras": ";".join(str(c) for c in v["data"]["train_cameras"]),
                 "test_cameras": ";".join(str(c) for c in te_cams), "test_signer": sp.test_signer,
@@ -634,24 +772,29 @@ class ExperimentRunner:
                 "reps": v["data"].get("reps", "all"), "n_train": len(tr), "n_val": len(va), "n_test": len(te),
                 "n_classes": self.n_classes, "top1": met["top1"], "top5": met["top5"], "macro_f1": met["macro_f1"],
                 "val_top1": info.get("val_top1", float("nan")), "best_epoch": info.get("best_epoch", ""),
-                "epochs_run": info.get("epochs_run", ""), "n_params": n_params,
+                "epochs_run": info.get("epochs_run", ""), "steps_run": info.get("steps_run", ""),
+                "n_params": n_params,
                 "train_time_s": round(float(info.get("train_time_s", 0.0)), 2),
                 "infer_ms_per_seq": round(float(infer_ms), 4), "feat_ms_per_seq": round(feat_ms, 4),
                 "feature_hash": fcfg.hash(), "train_key": train_key, "checkpoint_reused": int(reused),
-                "git_commit": self.git, "timestamp": datetime.now().isoformat(timespec="seconds"),
+                "code_fingerprint": self.code_fp, "data_fingerprint": self.raw.fingerprint, "git_commit": self.git, "timestamp": datetime.now().isoformat(timespec="seconds"),
                 "confusion_file": cm_file,
             })
         return rows
 
     def _train_key_payload(self, job: Job, fcfg: FeatureConfig, tr: np.ndarray, va: np.ndarray) -> dict:
         v = job.cfg
-        return {"v": TRAIN_VERSION, "data": self.raw.fingerprint, "task": v["data"]["task"],
+        def files(idx: np.ndarray) -> str:  # path + size + mtime of every file: re-extracted data -> new key
+            sub = self.raw.df.iloc[idx]
+            cols = [c for c in ("path", "file_size", "file_mtime_ns") if c in sub.columns]
+            return config_hash(sorted(map(tuple, sub[cols].astype(str).to_numpy().tolist())))
+
+        return {"v": TRAIN_VERSION, "task": v["data"]["task"],
                 "train_cameras": sorted(int(c) for c in v["data"]["train_cameras"]),
-                "train_files": config_hash(sorted(self.raw.df["path"].iloc[tr].tolist())),
-                "val_files": config_hash(sorted(self.raw.df["path"].iloc[va].tolist())),
-                "features": fcfg.to_dict(), "augment": v["augment"], "model": model_spec(v["model"]),
-                "train": v["train"],
-                "seed": job.seed, "n_classes": self.n_classes}
+                "train_files": files(tr), "val_files": files(va),
+                "features": fcfg.to_dict(), "feature_hash": fcfg.hash(), "features_version": FEATURES_VERSION,
+                "code": self.code_fp, "augment": v["augment"], "model": model_spec(v["model"]),
+                "train": v["train"], "seed": job.seed, "n_classes": self.n_classes}
 
     def _train_key(self, job: Job, fcfg: FeatureConfig, tr: np.ndarray, va: np.ndarray) -> str:
         return config_hash(self._train_key_payload(job, fcfg, tr, va))
@@ -666,10 +809,10 @@ class ExperimentRunner:
             log.debug("  augmentation bank %s in %.1fs", Xb.shape, time.time() - t0)
         else:
             Xb, Mb = X[tr][:, None], M[tr][:, None]
-        Ztr = std.transform(Xb)
         Zva = std.transform(X[va]) if len(va) else None
-        model, info = train_neural(Ztr, Mb, y[tr], Zva, M[va] if len(va) else None, y[va] if len(va) else None,
-                                   model_spec(v["model"]), v["train"], self.n_classes, job.seed)
+        model, info = train_neural(Xb, Mb, y[tr], Zva, M[va] if len(va) else None, y[va] if len(va) else None,
+                                   model_spec(v["model"]), v["train"], self.n_classes, job.seed,
+                                   transform=std.transform)
         return model, info
 
     def _fit_logreg(self, v, std, X, M, y, tr, va, seed):

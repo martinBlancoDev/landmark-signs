@@ -1,5 +1,11 @@
 """Classification metrics from class scores: top-1, top-5, macro-F1 and the confusion matrix (pure numpy, so the
-training process does not need to import scikit-learn; tests check agreement with sklearn)."""
+training process does not need to import scikit-learn; tests check agreement with sklearn).
+
+Macro-F1 convention (fixed for the paper): computed per fold over the classes present in that fold's y_true,
+i.e. sklearn f1_score(y_true, y_pred, labels=np.unique(y_true), average="macro", zero_division=0). A prediction of
+a class that does not occur in the fold counts as an error (it lowers the recall of the true class) but that
+absent class gets no F1 term of its own. Fold-level values are then averaged over folds (see aggregate.py).
+"""
 from __future__ import annotations
 
 import numpy as np
@@ -23,10 +29,10 @@ def confusion(y_true: np.ndarray, y_pred: np.ndarray, n_classes: int) -> np.ndar
 
 
 def macro_f1(y_true: np.ndarray, y_pred: np.ndarray) -> float:
-    """Unweighted mean of per-class F1 over the classes present in y_true or y_pred (sklearn's default labels,
-    zero_division=0)."""
+    """Unweighted mean of per-class F1 over the classes present in y_true (labels=np.unique(y_true),
+    zero_division=0); see the module docstring."""
     y_true, y_pred = np.asarray(y_true), np.asarray(y_pred)
-    classes = np.union1d(y_true, y_pred)
+    classes = np.unique(y_true)
     if len(classes) == 0:
         return float("nan")
     f1 = []

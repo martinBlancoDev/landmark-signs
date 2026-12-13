@@ -40,3 +40,7 @@ Thumbs.db
 .vscode/
 .idea/
 .claude/settings.local.json
+
+# Scratch / smoke-test results and run locks
+results/scratch/
+*.csv.lock
