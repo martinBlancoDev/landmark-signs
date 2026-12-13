@@ -24,9 +24,14 @@ All loaders (LSU-DS provided MediaPipe, MediaPipe Tasks re-extraction, LSA64) wr
   by the source. If a source is in pixels, the loader divides by width/height. `features.py` corrects the aspect ratio
   with `meta.image_wh` before any geometric normalization.
 - Missing detections: coordinates are 0 and the mask is False (never NaN in the files).
-- Handedness: `left`/`right` are the signer's anatomical hands. MediaPipe Tasks HandLandmarker labels handedness as if
-  the image were mirrored, so the extractor must assign hands to the pose wrists (pose 15 = left wrist, 16 = right
-  wrist) by nearest distance and document the rule. The LSU-DS loader must document how the provided files encode it.
+- Handedness: `left`/`right` are the signer's anatomical hands. The Tasks extractor (`src/mp_extract.py`) assigns
+  detected hands to the pose wrists (pose 15 = left wrist, 16 = right wrist) by nearest distance; the HandLandmarker
+  handedness label is only a fallback when no pose is found. Measured with mediapipe 1.4.0 on non-mirrored video, the
+  label already names the signer's real side (it agrees with the wrist assignment for 99.5% of hand detections on
+  LSU-DS cam0 and ~98% on an LSA64 sample), so the fallback convention defaults to `as_is`; every file records the
+  agreement rate in `meta`. The LSU-DS loader documents how the provided files encode handedness.
+- LSA64 is extracted from **grayscale** frames (the green glove defeats the hand model in colour: both-hand detection
+  on two-handed signs 36.8% in colour vs 74.7% in grayscale on a 20-video sample); LSU-DS and the webcam use colour.
 
 ## `meta` JSON keys
 `dataset` ("LSU-DS" | "LSA64"), `task` ("T1" alphabet | "T2" isolated signs | "LSA64"), `signer` (int, 1-based),

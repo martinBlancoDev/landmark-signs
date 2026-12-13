@@ -1,0 +1,86 @@
+# Defaults for every experiment. Each configs/<experiment>.yaml is merged on top of this file (dicts merge
+# recursively, lists are replaced). Override anything on the command line with --set a.b=value.
+experiment: base
+seeds: [0, 1, 2]
+threads: 1                      # torch.set_num_threads; 1 is fastest for these small models (run up to 3
+                                # experiment processes in parallel instead of using more threads)
+
+protocol:
+  name: loso                    # loso | learning_curve
+  test_signers: all             # loso: folds to run ("all" or a list of signer ids)
+  val_signer: true              # loso: hold out one training signer (chosen per seed) for early stopping
+
+data:
+  root: null                    # null -> get_path("lsu_npz_root") (configs/paths.yaml, env LSU_NPZ_ROOT)
+  task: T2                      # T2 = 23 isolated signs, T1 = 28-letter alphabet
+  train_cameras: [0]
+  signers: all
+  reps: all                     # repetitions per (signer, sign) used for training: all | 1 | 2 ...
+  reps_seed: 0
+  include_val_in_train: false
+  exclude: []                   # rows dropped from train/val/test, e.g. [{signer: 9, label_idx: 11}]
+                                # (sign_12 of signer 9 is a different sign, see docs/lsu_paper_facts.md)
+  n_classes: null               # null -> len(configs/labels_<task>.yaml)
+
+features:                       # landmark_signs.features.FeatureConfig
+  T: 32
+  normalize: true
+  align_rotation: false
+  hand_local: true
+  palm_scale: sequence
+  use_pose: true
+  use_face: false
+  use_z: false
+  velocities: true
+  max_gap_fill: 0
+
+augment:                        # landmark_signs.augment.AugmentConfig (training only, on raw landmarks)
+  enabled: true
+  bank_size: 10
+  bank_min_samples: 3000         # more copies per sequence for tiny training sets (learning curve)
+  rotation_deg: 15.0
+  scale: 0.10
+  speed_min: 0.8
+  speed_max: 1.2
+  speed_p: 0.8
+  hand_dropout: 0.10
+  hand_dropout_p: 0.5
+  jitter: 0.01
+  jitter_p: 0.5
+  mirror_p: 0.0                 # mirroring is an ablation only (dominant-hand semantics)
+
+model:
+  type: gru                     # gru | transformer | logreg | dtw_knn
+  gru: {d: 128, conv_layers: 2, kernel: 5, pool: 2, gru_hidden: 128, gru_layers: 2, dropout: 0.3}   # 0.70M params
+  transformer: {d: 128, layers: 4, heads: 4, ff: 256, patch: 2, dropout: 0.1}                     # 0.59M params
+  logreg: {C: [0.01, 0.1, 1.0], max_iter: 2000}        # C chosen on the validation signer
+  dtw: {channels: hands, band: 0.1, k: 1, max_train_per_class: null, max_test: null}
+
+train:
+  epochs: 60
+  steps_budget: null            # if set: epochs = ceil(steps_budget / steps_per_epoch) (learning curve)
+  batch_size: 32
+  lr: 0.001
+  weight_decay: 0.01
+  warmup_epochs: 3
+  min_lr_ratio: 0.01
+  label_smoothing: 0.1
+  grad_clip: 1.0
+  early_stopping: {enabled: true, patience: 15, monitor: val_top1}
+
+eval:
+  conditions: [{name: clean}]   # list of {name, camera, fps, hand_dropout, jitter}
+  grid: null                    # {fps: [...], hand_dropout: [...], jitter: [...]} -> full factorial conditions
+
+output:
+  results_dir: results          # results/<experiment>.csv (relative paths are relative to the repo)
+  confusion_dir: results/confusion
+  logs_dir: logs
+  results_raw: null             # per-row prediction .npz; null -> get_path("results_raw") or C:/data/results_raw
+  cache_root: null              # null -> get_path("cache_root")
+  checkpoints_root: null        # null -> get_path("checkpoints_root")
+  use_cache: true
+  save_checkpoints: true
+  reuse_checkpoints: true       # load an existing checkpoint with the same training key instead of retraining
+  save_confusion: true
+  save_predictions: true

@@ -1,0 +1,14 @@
+# E3 robustness to webcam-like degradations at TEST time (models trained on clean data with the default
+# augmentations): fps {25 native, 15, 10} (frame dropping before resampling) x hand dropout {0, 10, 30% of frames}
+# x jitter sigma {0, 1, 2% of shoulder width}, full factorial (27 conditions; fps25_hd0_j0 = clean).
+# The training setup equals E1, so the E1 checkpoints are reused (no retraining) when E1 has run.
+experiment: e3_robustness
+variants:
+  - {name: gru, model: {type: gru}}
+  - {name: transformer, model: {type: transformer}}
+eval:
+  conditions: []
+  grid:
+    fps: [25, 15, 10]
+    hand_dropout: [0.0, 0.1, 0.3]
+    jitter: [0.0, 0.01, 0.02]

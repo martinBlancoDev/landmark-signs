@@ -1,0 +1,14 @@
+# E5 ablations (LOSO, T2, camera 0, 3 seeds): input parts, normalization and mirroring.
+# hands_pose is the E1 default (reuses the E1 checkpoints). hands_pose_face needs face landmarks in the .npz
+# (F > 0); with F = 0 the face channels are zeros and the run only repeats hands_pose (a warning is logged).
+# Model: set model.type to the E1 winner before running.
+experiment: e5_ablations
+model: {type: gru}
+variants:
+  - {name: hands_only, features: {use_pose: false}}
+  - {name: hands_pose}
+  - {name: hands_pose_face, features: {use_face: true}}
+  - {name: no_global_norm, features: {normalize: false}}                    # image coordinates, hand-local kept
+  - {name: no_norm, features: {normalize: false, hand_local: false}}       # raw image coordinates only
+  - {name: align_rotation, features: {align_rotation: true}}               # + shoulder-line rotation alignment
+  - {name: mirror_aug, augment: {mirror_p: 0.5}}                           # + mirroring with left/right swap

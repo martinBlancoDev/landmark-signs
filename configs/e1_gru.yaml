@@ -1,0 +1,4 @@
+# E1 main result: LOSO (10 folds x 3 seeds) on LSU-DS isolated signs (T2, 23 classes), camera 0, 1D-CNN + BiGRU.
+# Compare with the published LSU-DS video baseline (93.43% top-1, 10-fold signer-independent CV, front camera).
+experiment: e1_gru
+model: {type: gru}

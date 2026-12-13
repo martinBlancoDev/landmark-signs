@@ -1,0 +1,7 @@
+# E6 (optional): LSU-DS alphabet (task T1, 28 letters, 2 repetitions per signer), same pipeline, LOSO x 3 seeds,
+# camera 0, both models.
+experiment: e6_alphabet
+data: {task: T1}
+variants:
+  - {name: gru, model: {type: gru}}
+  - {name: transformer, model: {type: transformer}}

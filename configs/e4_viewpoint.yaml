@@ -1,0 +1,12 @@
+# E4 viewpoint (LSU-DS): train on camera 0 -> test on cameras 0, 1, 2; then train on all cameras -> test on each.
+# LOSO x 3 seeds. train_cam0 equals E1 (GRU) and reuses its checkpoints. train_all is ~3x slower per epoch.
+experiment: e4_viewpoint
+model: {type: gru}
+variants:
+  - {name: train_cam0, data: {train_cameras: [0]}}
+  - {name: train_all, data: {train_cameras: [0, 1, 2]}}
+eval:
+  conditions:
+    - {name: test_cam0, camera: 0}
+    - {name: test_cam1, camera: 1}
+    - {name: test_cam2, camera: 2}

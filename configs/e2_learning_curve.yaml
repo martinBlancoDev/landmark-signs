@@ -1,0 +1,22 @@
+# E2 learning curve: k = 1,2,3,5,7,9 training signers x repetitions {1, all}.
+# CPU budget: 5 held-out test signers (drawn with split_seed) x 2 random draws per k, one training seed.
+# Within a draw the training subsets are nested (k=1 is contained in k=2, ...). No early stopping (for k=9 no
+# signer is left for validation): every run gets the same budget of optimizer steps (cosine schedule to the end);
+# the validation signer, when one is left, is only reported (val_top1).
+# Model: set model.type to the E1 winner before running.
+experiment: e2_learning_curve
+seeds: [0]
+protocol:
+  name: learning_curve
+  ks: [1, 2, 3, 5, 7, 9]
+  n_draws: 2
+  test_signers: auto
+  n_test_signers: 5
+  split_seed: 0
+model: {type: gru}
+train:
+  steps_budget: 600
+  early_stopping: {enabled: false}
+variants:
+  - {name: reps_all, data: {reps: all}}
+  - {name: reps_1, data: {reps: 1}}

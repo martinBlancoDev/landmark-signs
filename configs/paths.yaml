@@ -7,3 +7,4 @@ lsa64_npz_root: C:/data/lsa64_npz
 mediapipe_models: C:/data/mediapipe_models
 checkpoints_root: C:/data/checkpoints
 cache_root: C:/data/cache
+results_raw: C:/data/results_raw

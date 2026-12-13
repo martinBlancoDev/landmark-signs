@@ -1,0 +1,737 @@
+"""Training loop + experiment harness (LOSO, learning curves, cross-camera, test-time degradations).
+
+    uv run python scripts/run_experiment.py --config configs/e1_gru.yaml
+
+A config (merged on top of configs/base.yaml) defines a list of *variants* (training setups); each variant is run
+for every seed and every split of its protocol (a *job*), and every job is evaluated under one or more test
+*conditions*. One row per (experiment, variant, fold, seed, condition) is appended to results/<experiment>.csv;
+rows that already exist are skipped (resumable). Neural models are checkpointed under get_path("checkpoints_root")
+by a hash of everything that defines the training run, so an experiment that needs a model that another
+experiment already trained (E3/E4/E5 reuse E1 models) loads it instead of retraining.
+"""
+from __future__ import annotations
+
+import copy
+import csv
+import hashlib
+import json
+import logging
+import math
+import os
+import random
+import subprocess
+import time
+import zlib
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Iterable, Mapping
+
+import numpy as np
+import pandas as pd
+import torch
+import yaml
+from torch import nn
+
+from landmark_signs.augment import AugmentConfig, augment_sequence, degrade
+from landmark_signs.baselines import DTWKNN, LogRegBaseline
+from landmark_signs.data import RawDataset, feature_tensor, label_names, load_raw_dataset, n_classes_for
+from landmark_signs.features import FeatureConfig, FeatureLayout, Standardizer, compute_features, feature_layout
+from landmark_signs.metrics import classification_metrics
+from landmark_signs.models import build_model, count_params, model_spec
+from landmark_signs.paths import REPO_ROOT, get_path
+from landmark_signs.splits import Split, learning_curve_splits, loso_splits, pick_test_signers, subsample_repetitions
+
+TRAIN_VERSION = 1
+log = logging.getLogger("landmark_signs")
+
+RESULT_COLUMNS = [
+    "experiment", "variant", "fold", "seed", "condition", "model", "task", "protocol", "train_cameras",
+    "test_cameras", "test_signer", "val_signer", "train_signers", "k", "draw", "reps", "n_train", "n_val", "n_test",
+    "n_classes", "top1", "top5", "macro_f1", "val_top1", "best_epoch", "epochs_run", "n_params", "train_time_s",
+    "infer_ms_per_seq", "feat_ms_per_seq", "feature_hash", "train_key", "checkpoint_reused", "git_commit",
+    "timestamp", "confusion_file",
+]
+KEY_COLUMNS = ("experiment", "variant", "fold", "seed", "condition")
+NEURAL = ("gru", "transformer")
+
+
+# ======================================================================================================== config ==
+def deep_merge(a: Mapping[str, Any], b: Mapping[str, Any]) -> dict:
+    """Recursive dict merge; values of b win; lists are replaced, not concatenated."""
+    out = copy.deepcopy(dict(a))
+    for k, v in (b or {}).items():
+        if isinstance(v, Mapping) and isinstance(out.get(k), Mapping):
+            out[k] = deep_merge(out[k], v)
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def set_by_path(cfg: dict, dotted: str, value: Any) -> None:
+    keys = dotted.split(".")
+    cur = cfg
+    for k in keys[:-1]:
+        cur = cur.setdefault(k, {})
+    cur[keys[-1]] = value
+
+
+def load_config(path: str | Path, overrides: Iterable[str] = ()) -> dict:
+    """Read a YAML config, merge it over its `inherit` file (default base.yaml) and apply "a.b=value" overrides."""
+    path = Path(path)
+    with open(path, encoding="utf-8") as f:
+        cfg = yaml.safe_load(f) or {}
+    parent = cfg.pop("inherit", None if path.name == "base.yaml" else "base.yaml")
+    if parent:
+        cfg = deep_merge(load_config(path.parent / parent), cfg)
+    cfg.setdefault("experiment", path.stem)
+    for ov in overrides:
+        k, _, v = ov.partition("=")
+        set_by_path(cfg, k.strip(), yaml.safe_load(v))
+    return cfg
+
+
+def config_hash(obj: Any, n: int = 16) -> str:
+    return hashlib.sha1(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()[:n]
+
+
+# ========================================================================================================= jobs ==
+@dataclass(frozen=True)
+class Condition:
+    """A test condition: which camera(s) and which degradation (E3) to evaluate on."""
+
+    name: str = "clean"
+    camera: int | None = None        # None = the training cameras
+    fps: float | None = None         # frame dropping to this fps (None / >= native = no change)
+    hand_dropout: float = 0.0        # fraction of frames without each hand
+    jitter: float = 0.0              # Gaussian sigma in shoulder widths
+
+    @property
+    def degraded(self) -> bool:
+        return bool(self.fps) or self.hand_dropout > 0 or self.jitter > 0
+
+
+def expand_conditions(eval_cfg: Mapping[str, Any]) -> list[Condition]:
+    conds = [Condition(**c) for c in (eval_cfg.get("conditions") or [])]
+    grid = eval_cfg.get("grid")
+    if grid:
+        for fps in grid.get("fps", [None]):
+            for hd in grid.get("hand_dropout", [0.0]):
+                for j in grid.get("jitter", [0.0]):
+                    name = f"fps{fps or 'native'}_hd{round(100 * hd)}_j{round(100 * j)}"
+                    conds.append(Condition(name=name, fps=fps, hand_dropout=float(hd), jitter=float(j)))
+    if not conds:
+        conds = [Condition()]
+    names = [c.name for c in conds]
+    if len(set(names)) != len(names):
+        raise ValueError(f"duplicate condition names: {names}")
+    return conds
+
+
+@dataclass
+class Job:
+    variant: str
+    cfg: dict
+    split: Split
+    seed: int
+    conditions: list[Condition]
+
+
+def variant_configs(cfg: Mapping[str, Any]) -> list[tuple[str, dict]]:
+    base = {k: v for k, v in cfg.items() if k != "variants"}
+    out = []
+    for v in cfg.get("variants") or [{"name": "default"}]:
+        v = dict(v)
+        name = str(v.pop("name"))
+        out.append((name, deep_merge(base, v)))
+    return out
+
+
+def make_splits(vcfg: Mapping[str, Any], signers: list[int], seed: int) -> list[Split]:
+    p = vcfg["protocol"]
+    name = p.get("name", "loso")
+    if name == "loso":
+        tests = None if p.get("test_signers", "all") == "all" else p["test_signers"]
+        return loso_splits(signers, seed, tests, with_val=bool(p.get("val_signer", True)))
+    if name == "learning_curve":
+        tests = p.get("test_signers", "auto")
+        if tests == "auto":
+            tests = pick_test_signers(signers, int(p.get("n_test_signers", 5)), int(p.get("split_seed", 0)))
+        return learning_curve_splits(signers, tests, p["ks"], int(p.get("n_draws", 2)), int(p.get("split_seed", 0)))
+    raise ValueError(f"unknown protocol {name!r}")
+
+
+def build_jobs(cfg: Mapping[str, Any], signers: list[int]) -> list[Job]:
+    jobs = []
+    for vname, vcfg in variant_configs(cfg):
+        conds = expand_conditions(vcfg.get("eval") or {})
+        for seed in vcfg["seeds"]:
+            for split in make_splits(vcfg, signers, int(seed)):
+                jobs.append(Job(vname, vcfg, split, int(seed), conds))
+    return jobs
+
+
+# ============================================================================================ training utilities ==
+def set_seed(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed % (2 ** 32))
+    torch.manual_seed(seed)
+
+
+def _crc(s: str) -> int:
+    return zlib.crc32(s.encode())
+
+
+class AugBank:
+    """Augmented feature copies per sequence, computed lazily, deterministic per (seed, file, copy), shared by all
+    folds of one seed. Copy b of sequence i uses rng = default_rng([seed, crc32(path_i), b]). Stored as float16
+    (halves memory for the many copies of tiny learning-curve training sets), returned as float32."""
+
+    def __init__(self, raw: RawDataset, fcfg: FeatureConfig, acfg: AugmentConfig, seed: int):
+        self.raw, self.fcfg, self.acfg, self.seed = raw, fcfg, acfg, seed
+        self.store: dict[int, list[tuple[np.ndarray, np.ndarray]]] = {}
+
+    def get(self, idx: np.ndarray, copies: int) -> tuple[np.ndarray, np.ndarray]:
+        D = feature_layout(self.fcfg).dim
+        X = np.zeros((len(idx), copies, self.fcfg.T, D), np.float32)
+        M = np.zeros((len(idx), copies, self.fcfg.T), bool)
+        for r, i in enumerate(idx):
+            i = int(i)
+            lst = self.store.setdefault(i, [])
+            path = str(self.raw.df["path"].iat[i])
+            while len(lst) < copies:
+                rng = np.random.default_rng([self.seed, _crc(path), len(lst)])
+                Xa, Ma = compute_features(augment_sequence(self.raw.sequences[i], rng, self.acfg), self.fcfg)
+                lst.append((Xa.astype(np.float16), Ma))
+            for b in range(copies):
+                X[r, b], M[r, b] = lst[b]
+        return X, M
+
+
+def _param_groups(model: nn.Module, weight_decay: float) -> list[dict]:
+    decay, no_decay = [], []
+    for n, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        (no_decay if p.ndim < 2 or n in ("pos", "cls") else decay).append(p)
+    return [{"params": decay, "weight_decay": weight_decay}, {"params": no_decay, "weight_decay": 0.0}]
+
+
+def cosine_lambda(total_steps: int, warmup_steps: int, min_ratio: float):
+    def f(step: int) -> float:
+        if step < warmup_steps:
+            return (step + 1) / max(1, warmup_steps)
+        prog = (step - warmup_steps) / max(1, total_steps - warmup_steps)
+        return min_ratio + (1 - min_ratio) * 0.5 * (1 + math.cos(math.pi * min(1.0, prog)))
+    return f
+
+
+@torch.inference_mode()
+def predict_scores(model: nn.Module, Z: np.ndarray, M: np.ndarray, batch_size: int = 256) -> np.ndarray:
+    """Softmax probabilities [N, C] for standardized features Z [N, T, D] and frame masks M [N, T]."""
+    model.eval()
+    out = []
+    for a in range(0, len(Z), batch_size):
+        logits = model(torch.from_numpy(Z[a:a + batch_size]), torch.from_numpy(M[a:a + batch_size]))
+        out.append(torch.softmax(logits, dim=-1).numpy())
+    return np.concatenate(out) if out else np.zeros((0, 0), np.float32)
+
+
+@torch.inference_mode()
+def measure_inference_ms(model: nn.Module, T: int, D: int, n: int = 50, warmup: int = 5) -> float:
+    """Median CPU latency (ms) of one forward pass with batch size 1, with the current torch thread setting."""
+    model.eval()
+    x, m = torch.randn(1, T, D), torch.ones(1, T, dtype=torch.bool)
+    for _ in range(warmup):
+        model(x, m)
+    times = []
+    for _ in range(n):
+        t0 = time.perf_counter()
+        model(x, m)
+        times.append((time.perf_counter() - t0) * 1000)
+    return float(np.median(times))
+
+
+def train_neural(Ztr: np.ndarray, Mtr: np.ndarray, ytr: np.ndarray, Zva: np.ndarray | None, Mva: np.ndarray | None,
+                 yva: np.ndarray | None, model_cfg: Mapping[str, Any], train_cfg: Mapping[str, Any], n_classes: int,
+                 seed: int) -> tuple[nn.Module, dict]:
+    """Train on standardized features. Ztr [n, B, T, D] holds B (augmented) copies per sample; each epoch draws one
+    copy per sample. AdamW + linear warmup + cosine decay (per step), label smoothing, gradient clipping, early
+    stopping on the validation signer (best weights restored)."""
+    set_seed(seed)
+    n, B, T, D = Ztr.shape
+    model = build_model(model_cfg, D, n_classes, T)
+    opt = torch.optim.AdamW(_param_groups(model, float(train_cfg["weight_decay"])), lr=float(train_cfg["lr"]))
+    bs = int(train_cfg["batch_size"])
+    spe = math.ceil(n / bs)
+    epochs = int(train_cfg["epochs"])
+    if train_cfg.get("steps_budget"):
+        epochs = max(1, math.ceil(int(train_cfg["steps_budget"]) / spe))
+    total = epochs * spe
+    warm = min(int(round(float(train_cfg.get("warmup_epochs", 0)) * spe)), total // 4)
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, cosine_lambda(total, warm, float(train_cfg.get("min_lr_ratio", 0.01))))
+    loss_fn = nn.CrossEntropyLoss(label_smoothing=float(train_cfg.get("label_smoothing", 0.0)))
+    es = train_cfg.get("early_stopping") or {}
+    use_es = bool(es.get("enabled")) and Zva is not None and len(Zva) > 0
+    patience = int(es.get("patience", 15))
+    monitor = es.get("monitor", "val_top1")
+    clip = float(train_cfg.get("grad_clip", 0) or 0)
+    rng = np.random.default_rng([seed, 909])
+    ytr_t = torch.from_numpy(ytr.astype(np.int64))
+    Zva_t = torch.from_numpy(Zva) if Zva is not None and len(Zva) else None
+    Mva_t = torch.from_numpy(Mva) if Zva_t is not None else None
+    yva_t = torch.from_numpy(yva.astype(np.int64)) if Zva_t is not None else None
+
+    def evaluate_val() -> tuple[float, float]:
+        model.eval()
+        with torch.inference_mode():
+            logits = model(Zva_t, Mva_t)
+            return float((logits.argmax(1) == yva_t).float().mean()), float(nn.functional.cross_entropy(logits, yva_t))
+
+    best_score, best_state, best_epoch, bad = None, None, -1, 0
+    t0 = time.time()
+    history = []
+    epoch = 0
+    for epoch in range(1, epochs + 1):
+        model.train()
+        perm = rng.permutation(n)
+        copies = rng.integers(B, size=n)
+        tot_loss = 0.0
+        for a in range(0, n, bs):
+            idx = perm[a:a + bs]
+            xb = torch.from_numpy(Ztr[idx, copies[idx]])
+            mb = torch.from_numpy(Mtr[idx, copies[idx]])
+            loss = loss_fn(model(xb, mb), ytr_t[idx])
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            if clip > 0:
+                nn.utils.clip_grad_norm_(model.parameters(), clip)
+            opt.step()
+            sched.step()
+            tot_loss += loss.item() * len(idx)
+        rec = {"epoch": epoch, "train_loss": tot_loss / n}
+        if use_es:
+            acc, vloss = evaluate_val()
+            rec.update(val_top1=acc, val_loss=vloss)
+            score = (acc, -vloss) if monitor == "val_top1" else (-vloss, acc)
+            if best_score is None or score > best_score:
+                best_score, best_epoch, bad = score, epoch, 0
+                best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+            else:
+                bad += 1
+        history.append(rec)
+        if epoch % 10 == 0 or epoch == 1:
+            log.debug("  epoch %d %s", epoch, {k: round(v, 4) for k, v in rec.items() if k != "epoch"})
+        if use_es and bad >= patience:
+            break
+    if best_state is not None:
+        model.load_state_dict(best_state)
+    else:
+        best_epoch = epoch
+    info = {"best_epoch": best_epoch, "epochs_run": epoch, "train_time_s": time.time() - t0,
+            "val_top1": float("nan")}
+    if Zva_t is not None:
+        info["val_top1"] = evaluate_val()[0]
+    return model, info
+
+
+def save_checkpoint(path: Path, model: nn.Module, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    torch.save({"state_dict": model.state_dict(), **payload}, tmp)
+    os.replace(tmp, path)
+
+
+def load_checkpoint(path: str | Path) -> tuple[nn.Module, FeatureConfig, Standardizer, dict]:
+    """Load a trained model for inference (also used by the webcam demo): model (eval mode), feature config,
+    standardizer and the stored metadata (labels, train signers, info, ...)."""
+    ck = torch.load(path, map_location="cpu", weights_only=True)
+    fcfg = FeatureConfig.from_dict(ck["feature_cfg"])
+    model = build_model(ck["model_cfg"], int(ck["in_dim"]), int(ck["n_classes"]), int(ck["T"]))
+    model.load_state_dict(ck["state_dict"])
+    model.eval()
+    return model, fcfg, Standardizer.from_dict(ck["standardizer"]), ck
+
+
+def predict_sequence(model: nn.Module, fcfg: FeatureConfig, std: Standardizer, seq: Mapping[str, Any]) -> np.ndarray:
+    """Class probabilities [C] for one contract sequence dict (the webcam demo passes its window here)."""
+    X, M = compute_features(seq, fcfg)
+    return predict_scores(model, std.transform(X[None]), M[None])[0]
+
+
+# ===================================================================================================== the runner ==
+def git_commit() -> str:
+    try:
+        h = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True,
+                           timeout=10)
+        if h.returncode != 0:
+            return "nocommit"
+        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=REPO_ROOT,
+                               capture_output=True, text=True, timeout=10).stdout.strip()
+        return h.stdout.strip() + ("+dirty" if dirty else "")
+    except (OSError, subprocess.SubprocessError):
+        return "nogit"
+
+
+def _fmt_time(s: float) -> str:
+    s = int(max(s, 0))
+    return f"{s // 3600}h{(s % 3600) // 60:02d}m" if s >= 3600 else f"{s // 60}m{s % 60:02d}s"
+
+
+def _repo_path(p: str | Path) -> Path:
+    p = Path(p)
+    return p if p.is_absolute() else REPO_ROOT / p
+
+
+def _results_raw_root(out_cfg: Mapping[str, Any]) -> Path:
+    if out_cfg.get("results_raw"):
+        return Path(out_cfg["results_raw"])
+    try:
+        return get_path("results_raw")
+    except KeyError:
+        return get_path("cache_root").parent / "results_raw"
+
+
+class ExperimentRunner:
+    def __init__(self, cfg: Mapping[str, Any]):
+        self.cfg = dict(cfg)
+        self.name = str(cfg["experiment"])
+        out = cfg.get("output") or {}
+        self.out = out
+        self.results_csv = _repo_path(out.get("results_dir", "results")) / f"{self.name}.csv"
+        self.confusion_dir = _repo_path(out.get("confusion_dir", "results/confusion")) / self.name
+        self.log_file = _repo_path(out.get("logs_dir", "logs")) / f"{self.name}.log"
+        self.cache_root = Path(out["cache_root"]) if out.get("cache_root") else get_path("cache_root")
+        self.ckpt_root = Path(out["checkpoints_root"]) if out.get("checkpoints_root") else get_path("checkpoints_root")
+        self.raw_root = _results_raw_root(out) / self.name
+        self._feat_memo: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self._bank: tuple[tuple, AugBank] | None = None
+        self.git = git_commit()
+
+    # ---------------------------------------------------------------------------------------------- logging/csv --
+    def _setup_logging(self) -> list[logging.Handler]:
+        self.log_file.parent.mkdir(parents=True, exist_ok=True)
+        fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S")
+        fh = logging.FileHandler(self.log_file, encoding="utf-8")
+        fh.setFormatter(fmt)
+        fh.setLevel(logging.DEBUG)
+        sh = logging.StreamHandler()
+        sh.setFormatter(fmt)
+        sh.setLevel(logging.INFO)
+        log.setLevel(logging.DEBUG)
+        log.addHandler(fh)
+        log.addHandler(sh)
+        return [fh, sh]
+
+    def done_keys(self) -> set[tuple[str, ...]]:
+        if not self.results_csv.exists():
+            return set()
+        df = pd.read_csv(self.results_csv, dtype=str, keep_default_na=False)
+        return {tuple(r) for r in df[list(KEY_COLUMNS)].itertuples(index=False, name=None)}
+
+    def _append_rows(self, rows: list[dict]) -> None:
+        self.results_csv.parent.mkdir(parents=True, exist_ok=True)
+        new = not self.results_csv.exists()
+        with open(self.results_csv, "a", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=RESULT_COLUMNS, extrasaction="ignore")
+            if new:
+                w.writeheader()
+            for r in rows:
+                w.writerow(r)
+
+    # ------------------------------------------------------------------------------------------------- data --
+    def _cameras_needed(self) -> list[int]:
+        cams: set[int] = set()
+        for _, v in variant_configs(self.cfg):
+            cams |= {int(c) for c in v["data"]["train_cameras"]}
+            cams |= {c.camera for c in expand_conditions(v.get("eval") or {}) if c.camera is not None}
+        return sorted(cams)
+
+    def features(self, fcfg: FeatureConfig) -> tuple[np.ndarray, np.ndarray]:
+        h = fcfg.hash()
+        if fcfg.use_face and not any(np.asarray(sq["face_mask"]).any() for sq in self.raw.sequences):
+            log.warning("use_face=True but no sequence has face landmarks: the face channels are all zeros")
+        if h not in self._feat_memo:
+            if len(self._feat_memo) >= 2:
+                self._feat_memo.pop(next(iter(self._feat_memo)))
+            self._feat_memo[h] = feature_tensor(self.raw, fcfg, self.cache_root, self.out.get("use_cache", True))
+        return self._feat_memo[h]
+
+    def bank(self, fcfg: FeatureConfig, acfg: AugmentConfig, seed: int) -> AugBank:
+        key = (fcfg.hash(), config_hash(acfg.to_dict()), seed)
+        if self._bank is None or self._bank[0] != key:
+            self._bank = (key, AugBank(self.raw, fcfg, acfg, seed))
+        return self._bank[1]
+
+    # -------------------------------------------------------------------------------------------------- run --
+    def run(self, dry_run: bool = False, max_jobs: int | None = None) -> pd.DataFrame:
+        handlers = self._setup_logging()
+        try:
+            return self._run(dry_run, max_jobs)
+        finally:
+            for h in handlers:
+                log.removeHandler(h)
+                h.close()
+
+    def _run(self, dry_run: bool, max_jobs: int | None) -> pd.DataFrame:
+        cfg = self.cfg
+        torch.set_num_threads(int(cfg.get("threads", 4)))
+        torch.use_deterministic_algorithms(True, warn_only=True)
+        data = cfg["data"]
+        task = str(data["task"])
+        signers = None if data.get("signers", "all") == "all" else [int(s) for s in data["signers"]]
+        cams = self._cameras_needed()
+        log.info("=== experiment %s | task %s | cameras %s | git %s", self.name, task, cams, self.git)
+        self.raw = load_raw_dataset(data.get("root"), task, cams, signers, self.cache_root,
+                                    self.out.get("use_cache", True))
+        self.n_classes = int(data.get("n_classes") or n_classes_for(task, self.raw.df))
+        self.class_names = label_names(task, self.n_classes)
+        all_signers = sorted(int(s) for s in self.raw.df["signer"].unique())
+        jobs = build_jobs(cfg, all_signers)
+        done = self.done_keys()
+        todo = []
+        for j in jobs:
+            missing = [c for c in j.conditions if self._key(j, c) not in done]
+            if missing:
+                todo.append((j, missing))
+        log.info("%d sequences, %d signers, %d classes | %d jobs, %d already done, %d to run -> %s",
+                 len(self.raw), len(all_signers), self.n_classes, len(jobs), len(jobs) - len(todo), len(todo),
+                 self.results_csv)
+        if max_jobs is not None:
+            todo = todo[:max_jobs]
+        if dry_run:
+            for j, missing in todo:
+                log.info("  [dry-run] %s %s seed=%d conditions=%s", j.variant, j.split.fold, j.seed,
+                         [c.name for c in missing])
+            return pd.DataFrame()
+        all_rows = []
+        t_start = time.time()
+        for n_done, (job, missing) in enumerate(todo, 1):
+            t0 = time.time()
+            rows = self.run_job(job, missing)
+            self._append_rows(rows)
+            all_rows.extend(rows)
+            elapsed = time.time() - t_start
+            eta = elapsed / n_done * (len(todo) - n_done)
+            summary = " ".join(f"{r['condition']}={r['top1']:.3f}" for r in rows[:4])
+            log.info("[%d/%d] %s %s seed=%d %s (%.1fs) | elapsed %s ETA %s", n_done, len(todo), job.variant,
+                     job.split.fold, job.seed, summary + (" ..." if len(rows) > 4 else ""), time.time() - t0,
+                     _fmt_time(elapsed), _fmt_time(eta))
+        log.info("=== done: %d rows appended to %s", len(all_rows), self.results_csv)
+        return pd.DataFrame(all_rows, columns=RESULT_COLUMNS)
+
+    def _key(self, job: Job, cond: Condition) -> tuple[str, ...]:
+        return (self.name, job.variant, job.split.fold, str(job.seed), cond.name)
+
+    # -------------------------------------------------------------------------------------------------- job --
+    def _drop_excluded(self, v: Mapping[str, Any], idx: np.ndarray) -> np.ndarray:
+        """Remove rows matching any data.exclude entry, e.g. {signer: 9, label_idx: 11} (known label noise)."""
+        rules = v["data"].get("exclude") or []
+        if not rules or len(idx) == 0:
+            return idx
+        sub = self.raw.df.iloc[idx]
+        bad = np.zeros(len(idx), dtype=bool)
+        for rule in rules:
+            m = np.ones(len(idx), dtype=bool)
+            for col, val in rule.items():
+                m &= (sub[col] == val).to_numpy()
+            bad |= m
+        return idx[~bad]
+
+    def _train_indices(self, job: Job) -> tuple[np.ndarray, np.ndarray]:
+        v, sp = job.cfg, job.split
+        cams = [int(c) for c in v["data"]["train_cameras"]]
+        train_signers = list(sp.train_signers)
+        val = sp.val_signer
+        if v["data"].get("include_val_in_train") and val is not None:
+            train_signers, val = train_signers + [val], None
+        tr = self._drop_excluded(v, self.raw.select(train_signers, cams))
+        reps = v["data"].get("reps", "all")
+        if reps not in (None, "all"):
+            reps_seed = int(v["data"].get("reps_seed", 0)) * 1_000_003 + sp.test_signer * 101 + (sp.draw or 0)
+            sub = subsample_repetitions(self.raw.df.iloc[tr], reps, reps_seed)
+            tr = np.sort(sub.index.to_numpy())
+        va = self._drop_excluded(v, self.raw.select([val], cams)) if val is not None else np.zeros(0, np.int64)
+        return tr, va
+
+    def run_job(self, job: Job, conditions: list[Condition]) -> list[dict]:
+        v, sp = job.cfg, job.split
+        mtype = v["model"]["type"]
+        fcfg = FeatureConfig.from_dict(v["features"])
+        layout = feature_layout(fcfg)
+        X, M = self.features(fcfg)
+        y = self.raw.labels
+        tr, va = self._train_indices(job)
+        if len(tr) == 0:
+            raise ValueError(f"empty training set for {job.variant} {sp.fold}")
+        std = Standardizer.fit(X[tr], layout)
+        info: dict[str, Any] = {"val_top1": float("nan"), "best_epoch": "", "epochs_run": "", "train_time_s": 0.0}
+        reused = False
+        train_key = ""
+        t0 = time.time()
+
+        if mtype in NEURAL:
+            train_key = self._train_key(job, fcfg, tr, va)
+            ckpt = self.ckpt_root / f"{mtype}_{train_key}.pt"
+            if self.out.get("reuse_checkpoints", True) and ckpt.exists():
+                model, _, std, meta = load_checkpoint(ckpt)
+                info.update(meta.get("info", {}))
+                reused = True
+            else:
+                model, info = self._fit_neural(job, fcfg, layout, std, X, M, y, tr, va)
+                if self.out.get("save_checkpoints", True):
+                    save_checkpoint(ckpt, model, {
+                        "model_cfg": model_spec(v["model"]), "feature_cfg": fcfg.to_dict(), "standardizer": std.to_dict(),
+                        "in_dim": layout.dim, "n_classes": self.n_classes, "T": fcfg.T, "task": v["data"]["task"],
+                        "labels": self.class_names, "train_signers": list(sp.train_signers),
+                        "val_signer": sp.val_signer, "seed": job.seed, "train_key": train_key,
+                        "key_payload": json.dumps(self._train_key_payload(job, fcfg, tr, va), default=str),
+                        "info": {k: (float(x) if isinstance(x, (int, float, np.floating)) else x)
+                                 for k, x in info.items()}})
+            n_params = count_params(model)
+            infer_ms = measure_inference_ms(model, fcfg.T, layout.dim)
+
+            def scorer(Xq, Mq):
+                return predict_scores(model, std.transform(Xq), Mq)
+        elif mtype == "logreg":
+            scorer, n_params, info = self._fit_logreg(v, std, X, M, y, tr, va, job.seed)
+            infer_ms = float("nan")
+        elif mtype == "dtw_knn":
+            scorer, n_params = self._fit_dtw(v, layout, std, X, y, tr, job.seed)
+            infer_ms = float("nan")
+        else:
+            raise ValueError(f"unknown model type {mtype!r}")
+        if not reused and mtype not in NEURAL:
+            info["train_time_s"] = time.time() - t0
+
+        rows = []
+        for cond in conditions:
+            te_cams = [cond.camera] if cond.camera is not None else [int(c) for c in v["data"]["train_cameras"]]
+            te = self._drop_excluded(v, self.raw.select([sp.test_signer], te_cams))
+            if mtype == "dtw_knn" and v["model"]["dtw"].get("max_test"):
+                rng = np.random.default_rng([job.seed, sp.test_signer, 606])
+                k = min(len(te), int(v["model"]["dtw"]["max_test"]))
+                te = np.sort(rng.choice(te, size=k, replace=False))
+            if len(te) == 0:
+                log.warning("no test sequences for %s %s %s", job.variant, sp.fold, cond.name)
+                continue
+            Xte, Mte, feat_ms = self._test_features(te, fcfg, cond, job.seed)
+            ts = time.perf_counter()
+            scores = scorer(Xte, Mte)
+            if mtype not in NEURAL:
+                infer_ms = (time.perf_counter() - ts) * 1000 / len(te)
+            met = classification_metrics(y[te], scores, self.n_classes)
+            cm_file = self._save_outputs(job, cond, met, scores, te)
+            rows.append({
+                "experiment": self.name, "variant": job.variant, "fold": sp.fold, "seed": job.seed,
+                "condition": cond.name, "model": mtype, "task": v["data"]["task"],
+                "protocol": v["protocol"].get("name", "loso"),
+                "train_cameras": ";".join(str(c) for c in v["data"]["train_cameras"]),
+                "test_cameras": ";".join(str(c) for c in te_cams), "test_signer": sp.test_signer,
+                "val_signer": "" if sp.val_signer is None else sp.val_signer,
+                "train_signers": ";".join(str(s) for s in sp.train_signers),
+                "k": "" if sp.k is None else sp.k, "draw": "" if sp.draw is None else sp.draw,
+                "reps": v["data"].get("reps", "all"), "n_train": len(tr), "n_val": len(va), "n_test": len(te),
+                "n_classes": self.n_classes, "top1": met["top1"], "top5": met["top5"], "macro_f1": met["macro_f1"],
+                "val_top1": info.get("val_top1", float("nan")), "best_epoch": info.get("best_epoch", ""),
+                "epochs_run": info.get("epochs_run", ""), "n_params": n_params,
+                "train_time_s": round(float(info.get("train_time_s", 0.0)), 2),
+                "infer_ms_per_seq": round(float(infer_ms), 4), "feat_ms_per_seq": round(feat_ms, 4),
+                "feature_hash": fcfg.hash(), "train_key": train_key, "checkpoint_reused": int(reused),
+                "git_commit": self.git, "timestamp": datetime.now().isoformat(timespec="seconds"),
+                "confusion_file": cm_file,
+            })
+        return rows
+
+    def _train_key_payload(self, job: Job, fcfg: FeatureConfig, tr: np.ndarray, va: np.ndarray) -> dict:
+        v = job.cfg
+        return {"v": TRAIN_VERSION, "data": self.raw.fingerprint, "task": v["data"]["task"],
+                "train_cameras": sorted(int(c) for c in v["data"]["train_cameras"]),
+                "train_files": config_hash(sorted(self.raw.df["path"].iloc[tr].tolist())),
+                "val_files": config_hash(sorted(self.raw.df["path"].iloc[va].tolist())),
+                "features": fcfg.to_dict(), "augment": v["augment"], "model": model_spec(v["model"]),
+                "train": v["train"],
+                "seed": job.seed, "n_classes": self.n_classes}
+
+    def _train_key(self, job: Job, fcfg: FeatureConfig, tr: np.ndarray, va: np.ndarray) -> str:
+        return config_hash(self._train_key_payload(job, fcfg, tr, va))
+
+    def _fit_neural(self, job, fcfg, layout, std, X, M, y, tr, va):
+        v = job.cfg
+        acfg = AugmentConfig.from_dict(v["augment"])
+        if acfg.enabled:
+            copies = max(1, int(acfg.bank_size), math.ceil(int(acfg.bank_min_samples) / len(tr)))
+            t0 = time.time()
+            Xb, Mb = self.bank(fcfg, acfg, job.seed).get(tr, copies)
+            log.debug("  augmentation bank %s in %.1fs", Xb.shape, time.time() - t0)
+        else:
+            Xb, Mb = X[tr][:, None], M[tr][:, None]
+        Ztr = std.transform(Xb)
+        Zva = std.transform(X[va]) if len(va) else None
+        model, info = train_neural(Ztr, Mb, y[tr], Zva, M[va] if len(va) else None, y[va] if len(va) else None,
+                                   model_spec(v["model"]), v["train"], self.n_classes, job.seed)
+        return model, info
+
+    def _fit_logreg(self, v, std, X, M, y, tr, va, seed):
+        lcfg = v["model"].get("logreg") or {}
+        Cs = lcfg.get("C", [1.0])
+        Cs = Cs if isinstance(Cs, list) else [Cs]
+        best, best_acc = None, -1.0
+        for C in Cs:
+            m = LogRegBaseline(C=float(C), max_iter=int(lcfg.get("max_iter", 2000)), seed=seed).fit(X[tr], M[tr], y[tr])
+            acc = float((m.scores(X[va], M[va], self.n_classes).argmax(1) == y[va]).mean()) if len(va) else 0.0
+            if best is None or acc > best_acc:
+                best, best_acc = m, acc
+        lr = best.pipe_[-1]
+        n_params = int(lr.coef_.size + lr.intercept_.size)
+        info = {"val_top1": best_acc if len(va) else float("nan"), "best_epoch": "", "epochs_run": "",
+                "C": best.C}
+        return (lambda Xq, Mq: best.scores(Xq, Mq, self.n_classes)), n_params, info
+
+    def _fit_dtw(self, v, layout, std, X, y, tr, seed):
+        dcfg = v["model"].get("dtw") or {}
+        ch = layout.groups[dcfg.get("channels", "hands")]
+        knn = DTWKNN(k=int(dcfg.get("k", 1)), band=dcfg.get("band", 0.1),
+                     max_train_per_class=dcfg.get("max_train_per_class"), seed=seed)
+        knn.fit(std.transform(X[tr])[..., ch], y[tr])
+        return (lambda Xq, Mq: knn.scores(std.transform(Xq)[..., ch], self.n_classes)), 0
+
+    def _test_features(self, te: np.ndarray, fcfg: FeatureConfig, cond: Condition, seed: int
+                       ) -> tuple[np.ndarray, np.ndarray, float]:
+        """Clean features from the cache, or degraded raw sequences -> features (deterministic per seed/file)."""
+        D = feature_layout(fcfg).dim
+        Xte = np.zeros((len(te), fcfg.T, D), np.float32)
+        Mte = np.zeros((len(te), fcfg.T), bool)
+        t0 = time.perf_counter()
+        for r, i in enumerate(te):
+            seq = self.raw.sequences[int(i)]
+            if cond.degraded:
+                rng = np.random.default_rng([seed, _crc(str(self.raw.df["path"].iat[int(i)])), _crc(cond.name)])
+                seq = degrade(seq, rng, cond.fps, cond.hand_dropout, cond.jitter)
+            Xte[r], Mte[r] = compute_features(seq, fcfg)
+        feat_ms = (time.perf_counter() - t0) * 1000 / len(te)
+        return Xte, Mte, feat_ms
+
+    def _save_outputs(self, job: Job, cond: Condition, met: dict, scores: np.ndarray, te: np.ndarray) -> str:
+        stem = f"{job.variant}__{job.split.fold}__s{job.seed}__{cond.name}"
+        rel = ""
+        if self.out.get("save_confusion", True):
+            self.confusion_dir.mkdir(parents=True, exist_ok=True)
+            f = self.confusion_dir / f"{stem}.csv"
+            pd.DataFrame(met["confusion"], index=self.class_names, columns=self.class_names).to_csv(f)
+            try:
+                rel = f.relative_to(REPO_ROOT).as_posix()
+            except ValueError:
+                rel = f.as_posix()
+        if self.out.get("save_predictions", True):
+            self.raw_root.mkdir(parents=True, exist_ok=True)
+            np.savez_compressed(self.raw_root / f"{stem}.npz", scores=scores.astype(np.float32),
+                                y_true=self.raw.labels[te], y_pred=met["y_pred"],
+                                path=np.array(self.raw.df["path"].iloc[te].tolist()),
+                                signer=self.raw.df["signer"].to_numpy()[te])
+        return rel
+
+
+def run_experiment(cfg: Mapping[str, Any], dry_run: bool = False, max_jobs: int | None = None) -> pd.DataFrame:
+    """Run (or resume) the experiment described by a merged config dict; returns the rows appended now."""
+    return ExperimentRunner(cfg).run(dry_run=dry_run, max_jobs=max_jobs)

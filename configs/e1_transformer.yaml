@@ -1,0 +1,4 @@
+# E1 main result: LOSO (10 folds x 3 seeds) on LSU-DS isolated signs (T2), camera 0, small Transformer encoder
+# (4 layers, d=128, CLS token, learned positional embeddings).
+experiment: e1_transformer
+model: {type: transformer}
