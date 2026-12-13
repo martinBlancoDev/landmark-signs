@@ -1,0 +1,82 @@
+\section{Method}\label{sec:method}
+
+\begin{figure}[t]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[node distance=2.5mm,
+  b/.style={draw, rounded corners=2pt, font=\footnotesize, align=center, inner sep=3pt, minimum height=9mm},
+  a/.style={-{Latex[length=1.6mm]}, thick}]
+  \node[b] (v) {video\\frames};
+  \node[b, right=of v] (m) {MediaPipe\\pose + hands};
+  \node[b, right=of m] (f) {normalise,\\features\\($T{=}32$)};
+  \node[b, right=of f] (c) {CNN+BiGRU or\\Transformer\\($<$1M param.)};
+  \node[b, right=of c] (o) {top-3\\signs};
+  \draw[a] (v) -- (m); \draw[a] (m) -- (f); \draw[a] (f) -- (c); \draw[a] (c) -- (o);
+  \draw[thick, gray] ([yshift=-1.5mm]m.south west) -- node[below, font=\scriptsize, text=black]
+     {same code in training, webcam demo and browser (TypeScript port + ONNX)} ([yshift=-1.5mm]c.south east);
+\end{tikzpicture}}
+\caption{Pipeline. Only landmarks leave the extractor; in the browser, video never leaves the device.}
+\label{fig:pipeline}
+\end{figure}
+
+Fig.~\ref{fig:pipeline} summarises the pipeline. A sign is a sequence of frames; we keep only body and hand
+landmarks and classify their trajectories with a small sequence model.
+
+\textbf{Landmarks.}
+Per frame we use the 33 MediaPipe pose landmarks and the 21 landmarks of each hand, as $(x, y)$ in image-normalised
+coordinates (depth $z$ is noisy and unused by default), with a detection mask per part. For LSU-DS we use the
+landmarks shipped with the dataset (legacy Holistic format, Sec.~\ref{sec:related}). For LSA64, the webcam demo and
+the browser we run the current MediaPipe Tasks PoseLandmarker and HandLandmarker in video mode, which use the same
+model files in Python and in the browser. Detected hands are assigned to the signer's anatomical left and right by
+a one-to-one matching of their wrists to the pose wrists; we never mirror the input, because the dominant hand
+carries meaning.
+
+\textbf{Normalisation.}
+We first correct the aspect ratio ($y \leftarrow y\,h/w$), so both axes are in units of the image width. The origin
+is a robust mean of the shoulder midpoint over the sequence (frames whose midpoint lies within half a shoulder width
+of the median), and the scale is the median shoulder width. This removes the signer's position and distance to the
+camera; aligning the shoulder line to the horizontal is optional (off by default, an ablation).
+
+\textbf{Features.}
+Each hand is split into \emph{shape} and \emph{position}: its 20 non-wrist points relative to the wrist, divided by
+the median palm size (wrist to middle-finger knuckle) of the sequence, and the wrist position in body coordinates.
+The pose contributes an upper-body subset of 13 points (nose, eyes, ears, mouth corners, shoulders, elbows, wrists);
+an optional face subset (21 face-mesh points around lips, eyebrows, eyes and chin, relative to the nose tip and
+scaled by the inter-ocular distance) is an ablation. Every part is resampled to $T=32$ frames by mask-aware linear
+interpolation; first differences add velocities, and one binary channel per part marks detections. Missing parts are
+zeros, never NaN. The default input has $D=223$ channels per frame. Each channel is standardised with the mean and
+standard deviation of the training signers only.
+
+\textbf{Models.}
+(a) \emph{CNN+BiGRU}: a linear projection to $d=128$, two residual 1D-convolution blocks (kernel 5, batch norm,
+GELU), temporal max-pooling by 2, a two-layer bidirectional GRU \cite{cho2014gru} with 128 hidden units, masked mean
+and max pooling over time, and a linear classifier (\EoneGRUParamsM\,M parameters).
+(b) \emph{Transformer}: tokens of two consecutive frames, a learned CLS token and learned positional embeddings, four
+pre-norm encoder layers \cite{vaswani2017attention} ($d=128$, 4 heads, feed-forward width 256), a key-padding mask over
+frames without detections, and a linear classifier on the CLS output (\EoneTransformerParamsM\,M parameters).
+\emph{Baselines}: logistic regression on the per-channel mean, standard deviation, minimum and maximum over time (the
+regularisation strength is chosen on the validation signer), and 1-nearest-neighbour with dynamic time warping
+\cite{sakoe1978dtw} on the standardised hand features (Sakoe--Chiba band of 10\% of $T$).
+
+\textbf{Augmentation.}
+During training only, and on the raw landmarks before feature extraction: rotation by up to $\pm15^\circ$ about the
+shoulder midpoint, independent $x$/$y$ scaling by up to $\pm10\%$ (an isotropic scale would be removed by the
+normalisation), a two-segment time warp with segment speeds in $[0.8, 1.2]$ (a uniform speed change would be
+removed by the resampling), whole-hand dropout in random frames, and Gaussian jitter of 1\% of the shoulder width.
+We precompute 10 augmented copies per training sequence. Horizontal mirroring with a left/right swap is only an
+ablation.
+
+\textbf{Training.}
+Cross-entropy with label smoothing 0.1 \cite{szegedy2016rethinking}, AdamW \cite{loshchilov2019adamw} (learning rate
+$10^{-3}$, weight decay 0.01), batch size 32, a 3-epoch linear warm-up followed by cosine decay, at most 60 epochs,
+and early stopping on the validation signer's top-1 accuracy (patience 15 epochs, best weights restored). Everything
+runs on a laptop CPU (Intel i5-1135G7, no GPU) with fixed seeds.
+% configs/base.yaml: features.*, augment.* (rotation_deg 15, scale 0.10, speed 0.8-1.2, jitter 0.01, bank_size 10),
+% model.gru / model.transformer, train.* (lr 0.001, weight_decay 0.01, batch_size 32, warmup_epochs 3, epochs 60,
+% label_smoothing 0.1, early_stopping.patience 15). The CPU model is from CLAUDE.md.
+
+\textbf{Deployment.}
+The webcam demo imports the training feature code and the stored standardiser, so training and inference cannot
+drift apart. For the browser, the standardiser and model are exported as one ONNX graph run by onnxruntime-web, and
+the feature code is ported to TypeScript; a parity test reproduces the Python features bit for bit on recorded
+landmark sequences. A browser model trained on LSU-DS is not published (Sec.~\ref{sec:limits}).

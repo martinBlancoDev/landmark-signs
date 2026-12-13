@@ -1,0 +1,68 @@
+\section{Experiments}\label{sec:experiments}
+
+\subsection{Data}\label{sec:data}
+\textbf{LSU-DS} \cite{stassi2022lsuds} is used under its restricted-use license \cite{lsuds_license}
+(\LSULicenseURL). Our main task is the 23 isolated signs (task LT2) seen by the front camera (camera~0); the side
+cameras are used in E4 and the 28-symbol alphabet (LT1, 2 repetitions per signer, signer~5 with 4) in E6. Before
+training we audited our copy against the paper. File counts match the paper exactly (716 isolated-sign sequences per
+camera, 82 to 192 frames each), but the per-signer repetitions do not follow the stated design of 3 per sign (4 for
+signer~10): signer~1 has only 2 repetitions of 7 signs, and in total 8 sequences are missing and 11 are extra with
+respect to that design, so test folds contain 62 to 94 sequences and classes are slightly unbalanced. The paper notes
+that signer~3 changes the dominant hand between repetitions; a wrist-activity check finds 13 left-dominant
+one-handed sequences of this signer, all in repetitions 2 and 3, which our no-mirroring default treats as hard
+cases. The paper also states that signer~9 performed a different sign (\emph{olor}, smell) instead of sign~12
+(\emph{sucio}, dirty); the metadata that marks the affected recordings is not in the archive, so we keep the labels
+as provided (comparable with the published baseline) and report a sensitivity run without signer~9's sign~12. The
+provided landmarks report two hands in \DetTTwoCamZeroTwoHands\% of camera-0 frames, but this includes degenerate
+hands that Holistic outputs around a resting wrist (Sec.~\ref{sec:res-robust}).
+
+\textbf{LSA64} \cite{ronchetti2016lsa64} is used for pretraining (E7) and for the public demo model. We extract
+MediaPipe Tasks landmarks at 25\,fps; because the hand model rarely finds the green-gloved hand in colour frames, we
+extract from grayscale frames, which roughly doubled two-hand detection on a 20-video sample (from 36.8\% to 74.7\%
+of frames of two-handed signs).
+% numbers: docs/dataset_card_lsa64.md (logs/extract_lsa64.log, 20-video stratified sample).
+
+\subsection{Protocol and metrics}
+\textbf{Leave-one-signer-out (LOSO).} Each of the 10 signers is the test signer once. Of the remaining 9, one
+validation signer (drawn per seed) is used only for early stopping and model selection, and 8 are used for training.
+This mirrors the published protocol (one test signer, one random validation signer, the rest for training
+\cite{stassi2022lsuds}). Every LOSO experiment runs 3 seeds; seeds are averaged within a fold, and we report the
+mean $\pm$ standard deviation over the 10 folds and a 95\% confidence interval ($t$-distribution over folds). The three
+camera views of a recording always fall on the same side of a split.
+% configs/base.yaml: seeds [0, 1, 2], protocol loso, val_signer true. Aggregation: src/aggregate.py.
+
+\textbf{Metrics.} Top-1 and top-5 accuracy, macro-F1 (per fold over the classes present in that fold, then averaged)
+and confusion matrices summed over folds. The published baseline reports a single top-1 value without variance, and
+uses different inputs (RGB video and OpenPose) and a large pretrained network, so the comparison in Table~\ref{tab:main}
+is indicative rather than controlled.
+
+\subsection{Experiments}
+\textbf{E1 (main).} LOSO on the 23 signs, camera~0, both models and both baselines. A sensitivity run drops
+signer~9's sign~12 from training, validation and test.
+
+\textbf{E2 (learning curve).} For a held-out test signer we train on $k \in \{1,2,3,5,7,9\}$ signers with all
+repetitions or a single repetition per sign. To fit the CPU budget we use \EtwoNTestSigners{} test signers and
+\EtwoNDraws{} random signer draws per $k$ (one seed); within a draw the training sets are nested. Since $k=9$ leaves
+no validation signer, every run trains for exactly 600 optimiser steps of 32 samples (50 warm-up steps, cosine decay,
+30 augmented copies per sequence) without early stopping, so only the training data change with $k$.
+% configs/e2_learning_curve.yaml
+
+\textbf{E3 (robustness).} The E1 models are tested on degraded test signers: frame rate $\{25, 15, 10\}$\,fps
+(frames dropped before resampling), whole-hand dropout in $\{0, 10, 30, 50\}\%$ of frames, and Gaussian jitter of
+$\{0, 1, 2\}\%$ of the shoulder width (full factorial). For the \emph{extractor shift} we re-extract the camera-0
+videos with MediaPipe Tasks, the browser's extractor, and compare a model trained on the provided landmarks on the
+Tasks landmarks of the test signer (\emph{Tasks}) and on the provided landmarks of exactly the same sequences
+(\emph{provided, matched}).
+% configs/e3_robustness.yaml
+
+\textbf{E4 (viewpoint).} Train on camera~0 and test on cameras~0, 1 and 2 (the signer's left and right side); then
+train on all three cameras.
+\textbf{E5 (ablations).} Inputs (hands only; hands + pose, the default; + face subset), normalisation (no global
+normalisation; none at all, i.e.\ image coordinates; + rotation alignment), mirroring augmentation, and strong bursty
+hand dropout during training (each hand removed in about half of the frames, in runs of about 0.2\,s), each also
+evaluated under the extractor shift.
+\textbf{E6 (alphabet).} The same pipeline on the 28-symbol fingerspelling alphabet (LOSO, camera~0).
+\textbf{E7 (pretraining).} The model is pretrained on LSA64 (all subjects but one validation subject) and fine-tuned
+on LSU-DS with a new classification head, under exactly the E2 protocol for $k \le 3$, against training from scratch.
+Unless stated otherwise, E2, E4, E5 and E7 use the CNN+BiGRU\TBDnote{confirm the model of E2/E4/E5/E7; the configs
+use the GRU by default, \EoneBestModel{} won E1}.

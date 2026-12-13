@@ -1,0 +1,37 @@
+\section{Related Work}\label{sec:related}
+
+\textbf{LSU and LSA resources.}
+LSU-DS \cite{stassi2022lsuds} (Universidad de la Rep\'ublica) contains 10 signers recorded without gloves by three
+synchronised cameras at $1280\times1024$ pixels and 25\,fps, with three tasks: the 28-symbol alphabet, 23 isolated
+signs and 7 sentences. It ships per-frame OpenPose \cite{cao2021openpose} and MediaPipe outputs. Its baseline, the
+video transformer with pose flow VTN-PF \cite{decoster2021vtnpf}, uses the front-camera RGB video and OpenPose
+keypoints; the authors used the pretrained network and redefined and refitted its final linear layer. With a 10-fold
+signer-independent cross-validation it reaches \PublishedVTNPFTopOne\% top-1 and \PublishedVTNPFTopFive\% top-5 on
+the 23 signs \cite{stassi2022lsuds}. Access requires accepting a restricted-use license \cite{lsuds_license}.
+iLSU-T \cite{stassi2025ilsut} provides more than 185 hours of interpreted LSU television for translation, and
+LSU-446 \cite{rosa2026lsu446} provides gloss-level isolated instances from interpreted discourse; spoken Spanish to
+LSU gloss alignment has also been studied \cite{dutra2025alignment}. To our knowledge no other recognition results
+on LSU-DS have been published. LSA64 \cite{ronchetti2016lsa64} contains 3,200 videos of 64 LSA signs (10 subjects,
+5 repetitions each, $1920\times1080$ at 60\,fps); the subjects were non-signers who learned the signs during the
+session and wore coloured gloves. Its original baseline uses a signer-dependent split; OpenHands
+\cite{selvaraj2022openhands} later evaluated pose-based models on it with a fixed signer split.
+
+\textbf{Pose-based isolated sign recognition.}
+Keypoint inputs make models small and less sensitive to appearance. WLASL \cite{li2020wlasl} compares appearance-
+and pose-based methods; SPOTER \cite{bohacek2022spoter} classifies pose sequences with a Transformer
+\cite{vaswani2017attention}; OpenHands \cite{selvaraj2022openhands} releases pose-based models and pretraining
+across several sign languages; SAM-SLR \cite{jiang2021samslr} fuses skeleton features with other modalities. Our models follow the
+pose-only line but target a much smaller dataset, CPU training and in-browser inference.
+
+\textbf{Landmark extraction.}
+MediaPipe \cite{lugaresi2019mediapipe} provides on-device body (BlazePose \cite{bazarevsky2020blazepose}), hand
+\cite{zhang2020mediapipehands} and face-mesh \cite{kartynnik2019facemesh} models. The legacy Holistic pipeline
+\cite{grishchenko2020holistic}, whose output format (33 pose, 468 face and $2\times21$ hand keypoints, 543 in total)
+the LSU-DS landmarks follow \cite{stassi2022lsuds}, crops each hand around the pose wrist; the
+current Tasks API, which runs in the browser, detects palms independently. We measure what this difference does to
+a model trained on one and deployed on the other.
+
+\textbf{Learning curves.}
+Error as a function of training-set size often follows a power law \cite{cortes1993learningcurves,
+hestness2017scaling}, although other shapes also occur \cite{viering2023learningcurves}. We measure the
+curve along the axis that matters for sign language data collection, the number of distinct signers.

@@ -1,0 +1,152 @@
+\section{Results}\label{sec:results}
+
+% ---------------------------------------------------------------- floats
+\begin{table*}[t]
+\centering\small
+\caption{E1: LOSO results on the 23 LSU-DS isolated signs (camera 0). Mean $\pm$ standard deviation over the 10 test
+signers (3 seeds averaged per fold) and 95\% confidence interval of the mean. CPU time per sequence on a laptop
+(i5-1135G7, one thread). The VTN-PF row is reported by \cite{stassi2022lsuds} with RGB video and OpenPose input and
+no variance; it is not a controlled comparison.}
+\label{tab:main}
+\gentable{tab_main}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\genfigure{fig_learning_curve}
+\caption{E2/E7: top-1 accuracy on held-out signers as a function of the number of training signers $k$, with all
+repetitions or one repetition per sign (mean and 95\% CI over \EtwoNTestSigners{} test signers $\times$
+\EtwoNDraws{} draws), and with LSA64 pretraining for $k \le 3$.}
+\label{fig:lc}
+\end{figure}
+
+\begin{table}[t]
+\centering\small
+\caption{E3: top-1 (\%) under test-time degradations of the held-out signer and under the extractor shift
+(provided Holistic landmarks vs.\ MediaPipe Tasks landmarks of the same sequences).}
+\label{tab:robust}
+\gentable{tab_robustness}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\genfigure{fig_robustness}
+\caption{E3: top-1 vs.\ frame rate, hand dropout and jitter (one factor at a time, 95\% CI).}
+\label{fig:robust}
+\end{figure}
+
+\begin{table}[t]
+\centering\small
+\caption{E4: viewpoint. Top-1 (\%) when training on the front camera or on all cameras and testing on each camera
+(camera 1/2: signer's left/right side).}
+\label{tab:view}
+\gentable{tab_viewpoint}
+\end{table}
+
+\begin{table*}[t]
+\centering\small
+\caption{E5: ablations (LOSO, camera 0). $\Delta$ is the paired difference to the default (hands + pose) on the
+provided landmarks; the last columns evaluate the same models on the provided and MediaPipe Tasks landmarks of the
+matched sequences (extractor gap = provided $-$ Tasks).}
+\label{tab:abl}
+\gentable{tab_ablations}
+\end{table*}
+
+\begin{table}[t]
+\centering\small
+\caption{E6: LOSO on the 28-symbol LSU alphabet (camera 0).}
+\label{tab:alpha}
+\gentable{tab_alphabet}
+\end{table}
+
+\begin{table}[t]
+\centering\small
+\caption{Label-noise sensitivity: E1 with the labels as provided vs.\ without signer 9's sign 12 (performed as a
+different sign according to \cite{stassi2022lsuds}).}
+\label{tab:sens}
+\gentable{tab_sensitivity}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\genfigure{fig_per_signer}
+\caption{Top-1 per test signer: best E1 model vs.\ baselines (mean over seeds, bars: min--max over seeds).}
+\label{fig:signer}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\genfigure{fig_confusion}
+\caption{Most confused sign pairs of the best E1 model (counts summed over folds and seeds).}
+\label{fig:conf}
+\end{figure}
+
+% ---------------------------------------------------------------- text
+\subsection{Main results (E1)}\label{sec:res-main}
+Table~\ref{tab:main} gives the LOSO results. The best model, the \EoneBestModel, reaches \EoneBestTopOne\% top-1
+(95\% CI \EoneBestTopOneCILo--\EoneBestTopOneCIHi\%), \EoneBestTopFive\% top-5 and \EoneBestMacroFOne\% macro-F1. The
+paired difference between the GRU and the Transformer is \EoneGRUMinusTransformerTopOne\pp{} (95\% CI
+\EoneGRUMinusTransformerTopOneCILo{} to \EoneGRUMinusTransformerTopOneCIHi\pp). The best model improves on the
+logistic-regression and DTW baselines by \EoneBestMinusBaselineLogregTopOne\pp{} and
+\EoneBestMinusBaselineDTWTopOne\pp. Relative to the \PublishedVTNPFTopOne\% reported for VTN-PF
+\cite{stassi2022lsuds}, the difference is \EoneBestMinusPublishedTopOne\pp, obtained from landmarks alone with
+\EoneGRUParamsM\,M (GRU) and \EoneTransformerParamsM\,M (Transformer) parameters, a model time of
+\EoneGRUInferMs\,ms (GRU) and \EoneTransformerInferMs\,ms (Transformer) per sequence plus \EoneGRUFeatMs\,ms for the
+features on one CPU thread, and \EoneGRUTrainMin\,min of training per fold for the GRU.
+
+The standard deviation of the GRU's top-1 is \EoneGRUTopOneStd\pp{} across test signers and
+\EoneGRUTopOneStdSeeds\pp{} across seeds (Fig.~\ref{fig:signer}); the hardest test signer for the GRU is
+\EoneGRUWorstSigner{} (\EoneGRUWorstSignerTopOne\%) and the easiest \EoneGRUBestSigner{}
+(\EoneGRUBestSignerTopOne\%). Signer~3, who switches the dominant hand, reaches \EoneGRUSignerThreeTopOne\% (GRU)
+and \EoneTransformerSignerThreeTopOne\% (Transformer). Across the 10 signers, top-1 of the best model and the
+share of camera-0 frames with two detected hands correlate with Pearson $r=\DetCorrSignerPearson$
+($p=\DetCorrSignerPearsonP$). Removing signer~9's sign~12 changes top-1 by \EoneCleanGRUDeltaTopOne\pp{} (GRU) and
+\EoneCleanTransformerDeltaTopOne\pp{} (Transformer; Table~\ref{tab:sens}). Fig.~\ref{fig:conf} lists the most
+frequent confusions\TBDnote{describe the top confused pairs, e.g.\ shared handshape or location, once
+fig\_confusion is final}.
+
+\subsection{How many signers? (E2, E7)}\label{sec:res-lc}
+With all repetitions, mean top-1 on unseen signers is \EtwoRepsAllKOneTopOne\% with one training signer,
+\EtwoRepsAllKTwoTopOne\% with two, \EtwoRepsAllKThreeTopOne\% with three, \EtwoRepsAllKFiveTopOne\% with five,
+\EtwoRepsAllKSevenTopOne\% with seven and \EtwoRepsAllKNineTopOne\% with nine (95\% CI
+\EtwoRepsAllKNineTopOneCILo--\EtwoRepsAllKNineTopOneCIHi\%; Fig.~\ref{fig:lc}). The smallest $k$ with a mean top-1
+of at least 80\% is \EtwoKatEighty, and of at least 90\% \EtwoKatNinety. Keeping one repetition per sign instead of
+all costs \EtwoRepsAllMinusRepsOneKThreeTopOne\pp{} at $k=3$ and \EtwoRepsAllMinusRepsOneKNineTopOne\pp{} at $k=9$
+(one repetition reaches \EtwoRepsOneKNineTopOne\% at $k=9$; 90\% needs \EtwoRepsOneKatNinety{} signers). Nine
+signers with one repetition and three signers with all (mostly three) repetitions give about the same number of
+training sequences; they reach \EtwoRepsOneKNineTopOne\% and \EtwoRepsAllKThreeTopOne\%.
+Pretraining on LSA64 changes top-1 by \EsevenGainRepsAllKOneTopOne\pp{} (95\% CI
+\EsevenGainRepsAllKOneTopOneCILo{} to \EsevenGainRepsAllKOneTopOneCIHi) at $k=1$,
+\EsevenGainRepsAllKTwoTopOne\pp{} at $k=2$ and \EsevenGainRepsAllKThreeTopOne\pp{} at $k=3$ with all repetitions,
+and by \EsevenGainRepsOneKOneTopOne\pp{} at $k=1$ with one repetition.
+
+\subsection{Robustness and the extractor shift (E3, E5)}\label{sec:res-robust}
+On clean test data the GRU reaches \EthreeGRUCleanTopOne\% (Table~\ref{tab:robust}, Fig.~\ref{fig:robust}).
+Lowering the frame rate to 10\,fps gives \EthreeGRUFpsTenHdZeroJZeroTopOne\%, dropping each hand in 50\% of the
+frames \EthreeGRUFpsTwentyFiveHdFiftyJZeroTopOne\%, and jitter of 2\% of the shoulder width
+\EthreeGRUFpsTwentyFiveHdZeroJTwoTopOne\%; all three together give \EthreeGRUFpsTenHdFiftyJTwoTopOne\% (Transformer:
+\EthreeTransformerFpsTenHdFiftyJTwoTopOne\%).
+The extractor shift is a different kind of change. On five LSU-DS videos, MediaPipe Tasks reported the signers'
+dominant right hand in 58.0\% of frames, against 97.3\% in the provided Holistic landmarks, while the landmarks agree
+closely where both detect a hand (median distance about 0.02 shoulder widths); many provided hands are degenerate
+outputs around a resting wrist.\footnote{Measured with \texttt{scripts/compare\_tasks\_vs\_provided.py}; see
+\texttt{docs/lsu\_tasks\_vs\_provided.md} in the repository.} Testing the GRU on Tasks landmarks of the held-out
+signer gives \EthreeGRUTasksCleanTopOne\%, against \EthreeGRUProvidedMatchedTopOne\% on the provided landmarks of
+the same sequences: a gap of \EthreeGRUExtractorGapTopOne\pp{} (95\% CI \EthreeGRUExtractorGapTopOneCILo{} to
+\EthreeGRUExtractorGapTopOneCIHi; Transformer: \EthreeTransformerExtractorGapTopOne\pp). Training with strong,
+bursty hand dropout (E5) changes this gap from \EfiveHandsPoseExtractorGapTopOne\pp{} to
+\EfiveHandDropoutStrongExtractorGapTopOne\pp{} (Tasks top-1 \EfiveHandsPoseTasksCleanTopOne\% $\to$
+\EfiveHandDropoutStrongTasksCleanTopOne\%) at a change of \EfiveHandDropoutStrongCleanDeltaTopOne\pp{} on clean
+data.
+
+\subsection{Viewpoint, inputs and alphabet (E4--E6)}\label{sec:res-other}
+A model trained on the front camera changes by \EfourTrainCamZeroTestCamOneDeltaTopOne\pp{} on camera~1 and
+\EfourTrainCamZeroTestCamTwoDeltaTopOne\pp{} on camera~2 (Table~\ref{tab:view}); trained on all three cameras it
+reaches \EfourTrainAllTestCamZeroTopOne\%, \EfourTrainAllTestCamOneTopOne\% and \EfourTrainAllTestCamTwoTopOne\%.
+Among the ablations (Table~\ref{tab:abl}), removing the pose changes top-1 by \EfiveHandsOnlyCleanDeltaTopOne\pp,
+adding the face subset by \EfiveHandsPoseFaceCleanDeltaTopOne\pp, removing the global normalisation by
+\EfiveNoGlobalNormCleanDeltaTopOne\pp{} and all normalisation by \EfiveNoNormCleanDeltaTopOne\pp; rotation
+alignment changes it by \EfiveAlignRotationCleanDeltaTopOne\pp{} and mirroring augmentation by
+\EfiveMirrorAugCleanDeltaTopOne\pp. On the 28-symbol alphabet (Table~\ref{tab:alpha}) the GRU reaches
+\EsixGRUTopOne\% and the Transformer \EsixTransformerTopOne\% top-1\TBDnote{one sentence on why fingerspelling is
+harder or easier, e.g.\ static handshapes, once E6 is final}.

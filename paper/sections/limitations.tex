@@ -1,0 +1,24 @@
+\section{Limitations and Ethics}\label{sec:limits}
+
+\textbf{Scope.} LSU-DS has 23 isolated signs and 10 signers recorded in a studio by a front camera
+\cite{stassi2022lsuds}; isolated, pre-segmented signs are far from continuous signing, and our learning curve covers
+at most 9 training signers. The E2 curve uses \EtwoNTestSigners{} test signers, \EtwoNDraws{} draws and one seed to fit
+a CPU budget, which limits the precision of the curve (see the confidence intervals in Fig.~\ref{fig:lc}).
+\textbf{Data quality.} Signer~9's sign~12 is a different sign according to the dataset paper, and we cannot tell
+which recordings are affected; our main results keep the labels as provided (Table~\ref{tab:sens} shows the effect).
+Hands reported by the provided Holistic landmarks are sometimes degenerate, and the browser extractor (MediaPipe
+Tasks) detects hands differently, so accuracy on the dataset's landmarks overestimates accuracy in the demo
+(Sec.~\ref{sec:res-robust}). Non-manual signals (face, mouth) are only partly captured by landmarks.
+\textbf{LSA64.} Its subjects were hearing non-signers who imitated the signs and wore coloured gloves
+\cite{ronchetti2016lsa64}, which limits its ecological validity; we extract it from grayscale frames because of the
+gloves, and its subject 10 is two different people across the two recording sessions.
+\textbf{No evaluation with the Deaf community.} We have not evaluated the system with Deaf LSU signers, and the
+webcam demo is performed by the author, a non-native signer, which is illustrative, not an evaluation. Whether such a
+tool is useful, and for what, is for the community to decide.
+\textbf{Licenses and privacy.} LSU-DS is used under its restricted-use license \cite{lsuds_license}
+(\LSULicenseURL): we publish code and aggregate results only, show no video frames or faces of LSU-DS signers (all
+figures are aggregate plots), do not share derived landmarks, and keep LSU-DS-trained weights private, since the
+license does not say whether weights may be shared. The public browser demo therefore uses a model trained on LSA64,
+whose two official pages state different Creative Commons licenses (BY-NC-SA and BY-NC-ND); we ask the authors before
+deploying it. Landmarks are less identifying than video but are still personal data; in the browser demo, video and
+landmarks never leave the user's device.

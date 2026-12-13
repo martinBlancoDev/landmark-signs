@@ -1,0 +1,24 @@
+\section{Discussion: how many signers to record?}\label{sec:discussion}
+
+The learning curve (Fig.~\ref{fig:lc}) turns the data-collection question into numbers for a vocabulary like
+LSU-DS's (23 isolated signs, front camera, studio conditions). With all repetitions, a recogniser trained on one
+signer reaches \EtwoRepsAllKOneTopOne\% on unseen signers; \EtwoKatEighty{} signers are needed for 80\% and
+\EtwoKatNinety{} for 90\% mean top-1, and the mean still moves from \EtwoRepsAllKSevenTopOne\% at $k=7$ to
+\EtwoRepsAllKNineTopOne\% at $k=9$. Signers and repetitions can be compared at a fixed recording budget: about the
+same number of sequences recorded as nine signers $\times$ one repetition gives \EtwoRepsOneKNineTopOne\%, and as
+three signers $\times$ all repetitions \EtwoRepsAllKThreeTopOne\%. Pretraining on another sign language's data
+(LSA64) changes accuracy by \EsevenGainRepsAllKOneTopOne\pp{} at $k=1$, so it
+\TBDnote{``does'' / ``does not''} replace recording more LSU signers.
+
+\textbf{Recommendation.} \TBDnote{final wording once E2/E7 are complete. Template: ``For a new isolated-sign
+vocabulary of this size, record at least $N$ signers, where $N$ is \EtwoKatNinety{} (90\% on unseen signers) plus a
+margin, with the number of repetitions per sign that the reps-1 vs.\ reps-all comparison supports, and prefer more
+signers over more repetitions if the curves say so.'' Add whether
+the curve is still rising at $k=9$, i.e.\ whether the 10 LSU-DS signers are already enough.}
+Three caveats shape this advice. First, accuracy differs between test signers (standard deviation \EoneBestTopOneStd\pp{} over
+folds; Fig.~\ref{fig:signer}), so a collection should cover the variation that matters (dominant hand, age of acquisition, signing speed, resting
+posture) rather than only a count. Second, larger vocabularies are much harder: on 446 glosses from interpreted
+discourse the best published baseline reaches 32.7\% top-1 \cite{rosa2026lsu446}, so our counts are a lower bound for
+larger vocabularies. Third, the landmark extractor is part of the data: the gap of \EthreeGRUExtractorGapTopOne\pp{}
+between Holistic and Tasks landmarks of the same recordings means that a collection should keep the raw video (where
+consent allows) so that landmarks can be re-extracted with whatever extractor is deployed.

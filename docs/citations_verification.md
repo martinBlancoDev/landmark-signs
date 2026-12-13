@@ -43,3 +43,11 @@ Notes for the paper:
   Kaplan 2020 are large-scale deep-learning scaling results; cite them only as context.
 - Excluded: the CEUR-WS paper "LSE-UR" (ceur-ws.org/Vol-4301/Poster4.pdf) is about Spanish Sign Language, not LSU.
 - LSU-DS clause 9 requires a link to the license: cite `lsuds_license` next to `stassi2022lsuds`.
+
+## Sprint 5 additions (paper agent, 2026-12-13)
+
+| bib key | change | source URL used to verify | status |
+|---|---|---|---|
+| loshchilov2019adamw | `[VERIFY]` removed from the bib note | https://iclr.cc/virtual/2019/poster/935 (ICLR 2019 poster page: title "Decoupled Weight Decay Regularization", authors Ilya Loshchilov and Frank Hutter, link to https://openreview.net/forum?id=Bkg6RiCqY7); the OpenReview-hosted PDF is headed "Published as a conference paper at ICLR 2019". The OpenReview API itself still returns a bot challenge (HTTP 403). | verified |
+| cinde | not cited in the paper; CINDE is named in the text as a participating institution of LSU-DS (`stassi2022lsuds`) | - | still [VERIFY] (no official website found) |
+| (presentation only) | Internal remarks moved from `note` (printed by IEEEtran.bst) to a non-printing `comment` field in `lsuds_license`, `szegedy2016rethinking`, `loshchilov2019adamw`; arXiv ids added as `note` to `lugaresi2019mediapipe`, `zhang2020mediapipehands`, `bazarevsky2020blazepose`, `kartynnik2019facemesh`, `hestness2017scaling` (ids as already verified above); `{CVPR}` braced so the style keeps its case. No bibliographic metadata changed. | - | - |

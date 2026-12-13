@@ -1,0 +1,20 @@
+\begin{abstract}
+Uruguayan Sign Language (LSU) has one public dataset for automatic recognition, LSU-DS, with 10 signers and 23
+isolated signs. Communities that want recognisers for such languages must decide how many signers to record, and
+want systems that run on ordinary devices without sending video anywhere. We study both questions with small
+landmark-only models (under one million parameters) that use MediaPipe body and hand landmarks and run in a web
+browser. Under leave-one-signer-out evaluation on LSU-DS, the best model (\EoneBestModel,
+\EoneGRUParamsM\,M / \EoneTransformerParamsM\,M parameters for the GRU / Transformer) reaches
+\EoneBestTopOne\% top-1 accuracy ($\pm$\EoneBestTopOneStd\pp{} over folds), against
+\PublishedVTNPFTopOne\% reported for a pretrained RGB+pose video transformer. A learning curve over $k=1,\dots,9$
+training signers shows that \EtwoKatNinety{} signers are needed for 90\% mean top-1, with accuracy going from
+\EtwoRepsAllKOneTopOne\% ($k=1$) to \EtwoRepsAllKNineTopOne\% ($k=9$). We also measure robustness to webcam-like
+degradations, to the camera viewpoint, and to the change of landmark extractor between the dataset (MediaPipe
+Holistic) and the browser (MediaPipe Tasks), a gap of \EthreeGRUExtractorGapTopOne\pp{} of top-1 for the GRU, and
+we test pretraining on the Argentinian LSA64 dataset. Code is public; following the LSU-DS license, no data,
+derived landmarks or LSU-DS-trained weights are released.
+\end{abstract}
+
+\begin{IEEEkeywords}
+sign language recognition, low-resource languages, pose landmarks, learning curves, signer-independent evaluation
+\end{IEEEkeywords}

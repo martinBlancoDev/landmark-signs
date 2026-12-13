@@ -1,0 +1,38 @@
+\section{Introduction}\label{sec:intro}
+
+Sign languages are natural languages, and each Deaf community has its own: Uruguay recognised Uruguayan Sign
+Language (Lengua de Se\~nas Uruguaya, LSU) by law in 2001 as the natural language of deaf people
+\cite{uruguay2001ley17378}, and across the R\'{\i}o de la Plata, Argentina has its own Argentinian Sign Language
+(LSA).
+Research on automatic sign language recognition, however, concentrates on a few languages with large datasets, such
+as American Sign Language (WLASL \cite{li2020wlasl}) and Turkish Sign Language (AUTSL \cite{sincan2020autsl}). For
+LSU, the first public dataset for automatic recognition, LSU-DS \cite{stassi2022lsuds}, appeared in 2022 with 10
+signers and 23 isolated signs; a translation corpus of interpreted television, iLSU-T \cite{stassi2025ilsut}, and a
+gloss-level corpus, LSU-446 \cite{rosa2026lsu446}, followed.
+
+Recording sign language data is slow and expensive: it needs fluent signers, interpreters, informed consent,
+ethics approval and careful annotation. A community or research group planning a new collection therefore faces a
+concrete question that the literature rarely answers for small languages: \emph{how many signers should we
+record}, and how many repetitions per signer? A second practical constraint is deployment. A recogniser that is
+useful to people should run on the devices they already own, and should not send video of their face and body to a
+server.
+
+We address both questions with \emph{landmark-only} models. MediaPipe \cite{lugaresi2019mediapipe} extracts body and
+hand keypoints from each frame on a CPU or in a browser; a small sequence classifier then maps the keypoint
+trajectories to a sign. Such models have under one million parameters, train in minutes on a laptop CPU, and run
+entirely client-side, so video never leaves the device. The price is that everything the landmark extractor misses
+or gets wrong is lost.
+
+\textbf{Contributions.}
+\begin{enumerate}
+  \item A signer-independent benchmark of small landmark-only models on LSU-DS, with the published protocol
+        (leave-one-signer-out with a validation signer), two baselines, per-fold variability, and a documented audit
+        of the dataset against its paper (repetition counts, hand-dominance switches, a known label-noise case).
+  \item A learning curve in the number of training signers ($k = 1,\dots,9$) and repetitions per signer, turned into
+        a recommendation for data collection, plus a test of whether pretraining on the larger Argentinian LSA64
+        dataset \cite{ronchetti2016lsa64} helps when only one to three signers are available.
+  \item A deployment-oriented robustness study: webcam-like degradations (frame rate, missing hands, jitter),
+        camera viewpoint, and the shift between the landmark extractor used to build the dataset (MediaPipe
+        Holistic \cite{grishchenko2020holistic}) and the one available in the browser (MediaPipe Tasks). The
+        pipeline, a local webcam demo and a browser demo are open source.
+\end{enumerate}
