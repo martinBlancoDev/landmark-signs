@@ -1,0 +1,27 @@
+# LSU-DS task T2 (23 isolated signs). label_idx = list order. Glosses are filled from the paper/website
+# (see docs/lsu_paper_facts.md); null = not verified yet.
+task: T2
+labels:
+  - {idx: 0, label: sign_01, token: sign01, gloss: null}
+  - {idx: 1, label: sign_02, token: sign02, gloss: null}
+  - {idx: 2, label: sign_03, token: sign03, gloss: null}
+  - {idx: 3, label: sign_04, token: sign04, gloss: null}
+  - {idx: 4, label: sign_05, token: sign05, gloss: null}
+  - {idx: 5, label: sign_06, token: sign06, gloss: null}
+  - {idx: 6, label: sign_07, token: sign07, gloss: null}
+  - {idx: 7, label: sign_08, token: sign08, gloss: null}
+  - {idx: 8, label: sign_09, token: sign09, gloss: null}
+  - {idx: 9, label: sign_10, token: sign10, gloss: null}
+  - {idx: 10, label: sign_11, token: sign11, gloss: null}
+  - {idx: 11, label: sign_12, token: sign12, gloss: null}
+  - {idx: 12, label: sign_13, token: sign13, gloss: null}
+  - {idx: 13, label: sign_14, token: sign14, gloss: null}
+  - {idx: 14, label: sign_15, token: sign15, gloss: null}
+  - {idx: 15, label: sign_16, token: sign16, gloss: null}
+  - {idx: 16, label: sign_17, token: sign17, gloss: null}
+  - {idx: 17, label: sign_18, token: sign18, gloss: null}
+  - {idx: 18, label: sign_19, token: sign19, gloss: null}
+  - {idx: 19, label: sign_20, token: sign20, gloss: null}
+  - {idx: 20, label: sign_21, token: sign21, gloss: null}
+  - {idx: 21, label: sign_22, token: sign22, gloss: null}
+  - {idx: 22, label: sign_23, token: sign23, gloss: null}

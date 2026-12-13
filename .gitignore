@@ -1,0 +1,42 @@
+# Data never goes in this repo (LSU-DS is restricted-use, LSA64 is non-commercial).
+data/
+*.npz
+*.npy
+*.mp4
+*.avi
+*.mov
+*.rar
+*.zip
+# Local brief (contains personal context)
+PROJECT_BRIEF.md
+A2_*.md
+# Models / checkpoints: LSU-DS-trained models stay private until the license is clarified.
+checkpoints/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.task
+# Logs and raw run outputs
+logs/
+runs/
+results/raw/
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+*.egg-info/
+build/
+dist/
+# Web demo
+web/node_modules/
+web/dist/
+.vercel/
+# OS / editors / local agent settings
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.claude/settings.local.json

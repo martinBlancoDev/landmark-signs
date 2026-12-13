@@ -1,0 +1,41 @@
+[project]
+name = "landmark-signs"
+version = "0.1.0"
+description = "Landmark-only, browser-ready isolated sign recognition for Rio de la Plata sign languages (LSU, LSA)"
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+license = { text = "MIT" }
+dependencies = [
+  "numpy",
+  "pandas",
+  "scikit-learn",
+  "matplotlib",
+  "pyyaml",
+  "tqdm",
+  "torch",
+  "mediapipe",
+]
+
+[dependency-groups]
+dev = ["pytest", "ipykernel", "nbconvert"]
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+# The package `landmark_signs` lives directly in src/ (files: src/features.py, src/lsu_loader.py, ...).
+[tool.setuptools]
+package-dir = { "landmark_signs" = "src" }
+packages = ["landmark_signs"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["data: needs the real datasets under C:/data (skipped in CI)"]

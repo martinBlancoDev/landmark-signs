@@ -1,0 +1,32 @@
+# LSU-DS task T1 (alphabet, 28 symbols, Spanish order: LL after L, Ñ after N). label_idx = list order.
+# 'token' is the ASCII-safe name used in .npz file names. Archive folders are named letter_<X>.
+task: T1
+labels:
+  - {idx: 0, label: letter_A, token: A}
+  - {idx: 1, label: letter_B, token: B}
+  - {idx: 2, label: letter_C, token: C}
+  - {idx: 3, label: letter_D, token: D}
+  - {idx: 4, label: letter_E, token: E}
+  - {idx: 5, label: letter_F, token: F}
+  - {idx: 6, label: letter_G, token: G}
+  - {idx: 7, label: letter_H, token: H}
+  - {idx: 8, label: letter_I, token: I}
+  - {idx: 9, label: letter_J, token: J}
+  - {idx: 10, label: letter_K, token: K}
+  - {idx: 11, label: letter_L, token: L}
+  - {idx: 12, label: letter_LL, token: LL}
+  - {idx: 13, label: letter_M, token: M}
+  - {idx: 14, label: letter_N, token: N}
+  - {idx: 15, label: letter_Ñ, token: NY}
+  - {idx: 16, label: letter_O, token: O}
+  - {idx: 17, label: letter_P, token: P}
+  - {idx: 18, label: letter_Q, token: Q}
+  - {idx: 19, label: letter_R, token: R}
+  - {idx: 20, label: letter_S, token: S}
+  - {idx: 21, label: letter_T, token: T}
+  - {idx: 22, label: letter_U, token: U}
+  - {idx: 23, label: letter_V, token: V}
+  - {idx: 24, label: letter_W, token: W}
+  - {idx: 25, label: letter_X, token: X}
+  - {idx: 26, label: letter_Y, token: Y}
+  - {idx: 27, label: letter_Z, token: Z}
