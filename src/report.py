@@ -447,7 +447,38 @@ def load_report(results_dir: str | Path | None = None, configs_dir: str | Path |
             rep.warn(f"{spec.name}: partial ({n_done}/{n_exp} rows) -> values marked [partial]")
     if rep.detection is None:
         rep.warn("results/lsu_detection_report.csv not found: detection macros/figure are placeholders")
+    _apply_inference_benchmark(rep)
     return rep
+
+
+TIMING_COLS = ("infer_ms_per_seq", "feat_ms_per_seq")
+
+
+def _load_inference_benchmark(results_dir: Path, threads: int = 1) -> dict[str, dict[str, float]]:
+    """Latest idle-machine timings per experiment from results/inference_benchmark.csv
+    (written by scripts/benchmark_inference.py), as {experiment: {infer_ms_per_seq, feat_ms_per_seq}}."""
+    p = results_dir / "inference_benchmark.csv"
+    if not p.exists():
+        return {}
+    df = pd.read_csv(p)
+    df = df[df["threads"] == threads].sort_values("timestamp").drop_duplicates("experiment", keep="last")
+    return {r.experiment: {"infer_ms_per_seq": float(r.infer_ms_median), "feat_ms_per_seq": float(r.feat_ms_median)}
+            for r in df.itertuples()}
+
+
+def _apply_inference_benchmark(rep: Report) -> None:
+    """The per-run timings in results/<exp>.csv were measured while several experiments shared the CPU. When an
+    idle-machine benchmark exists, its 1-thread timings replace them for every group of that experiment, so the
+    macros and tab_main report the benchmark."""
+    bench = _load_inference_benchmark(rep.results_dir)
+    for name, vals in bench.items():
+        e = rep.experiments.get(name)
+        if e is None:
+            continue
+        for g in e.groups:
+            if len(g.rows):
+                g.rows = g.rows.assign(**{c: vals[c] for c in TIMING_COLS})
+        rep.warn(f"{name}: CPU timings taken from results/inference_benchmark.csv (idle machine, 1 thread)")
 
 
 # ============================================================================================ statistics ==
